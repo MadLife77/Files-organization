@@ -39,12 +39,6 @@ const PIN_FILE = path.join(ROOT, 'tools', 'upstream-pin.json');
 const log = (m) => console.log(m);
 const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 
-// 需要进归档的原始分片（与 upstream-pin.json 的 assets 键一致）
-function rawFiles() {
-  const pin = JSON.parse(fs.readFileSync(PIN_FILE, 'utf8'));
-  return Object.keys(pin.assets);
-}
-
 /*
  * 用系统 tar 打包。Windows 10+ 自带 bsdtar（C:\Windows\System32\tar.exe），
  * Git for Windows 也带。若都没有，退回纯 Node 实现（只存文件，不压缩）。

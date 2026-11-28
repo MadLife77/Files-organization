@@ -299,6 +299,33 @@ src-tauri/resources/ffmpeg.exe
 
 ## 4. 构建 exe
 
+### 完整复现命令序列（从空目录开始）
+
+```bash
+git clone <repo> pudone-photo-organizer
+cd pudone-photo-organizer
+
+# ── 1. 重建前端 ────────────────────────────────────────────────
+# 有本地归档时（推荐，离线、不受上游影响）：
+node tools/rebuild_frontend.js --offline
+# 无归档时（需要能访问 pudone.com）：
+node tools/rebuild_frontend.js
+# 期望看到三个 ✓ 的 SHA-256 指纹
+
+# ── 2. 放置 ffmpeg（视频功能需要；只要照片可跳过并用 --no-default-features）──
+# 下载 ffmpeg 9.0.2 essentials（见 §3），解压后取 ffmpeg.exe：
+mkdir -p src-tauri/resources
+cp /path/to/ffmpeg.exe src-tauri/resources/ffmpeg.exe
+
+# ── 3. 构建 ────────────────────────────────────────────────────
+cd src-tauri
+cargo test --release      # 可选：Rust command 层单测
+cargo build --release
+# → src-tauri/target/release/pudone-photo-organizer.exe
+```
+
+### 分步说明
+
 ```bash
 # 0. 前置：已完成 §2 的 node tools/rebuild_frontend.js，且 frontend/ 存在
 # 0. 前置：已按 §3 放置 src-tauri/resources/ffmpeg.exe（或决定用 --no-default-features）
@@ -327,6 +354,7 @@ CARGO_TARGET_DIR=target-final cargo build --release
 可任意改名或复制到别处双击运行。
 
 构建耗时：首次约 2–15 分钟（取决于网络拉 crate），增量构建很快。
+实测干净构建约 2 分钟（rustc 1.100.1，已缓存 crate）。
 
 ### 主线程栈（`.cargo/config.toml`）
 
@@ -368,12 +396,18 @@ rustflags = ["-C", "link-args=/STACK:536870912"]
 
 ### 最终 exe
 
-| 构建方式 | 期望体积 | 说明 |
+| 构建方式 | 实测体积 | 说明 |
 | --- | --- | --- |
-| 默认（内嵌 ffmpeg） | **114,970,624 B**（约 110 MiB） | 与发布产物一致（若 Rust 工具链版本一致） |
+| 默认（内嵌 ffmpeg） | **114,109,952 B**（约 108.8 MiB） | 2026-11-29 用 rustc 1.100.1 干净构建实测 |
 | `--no-default-features` | 约 8.5 MB | 不内嵌 ffmpeg |
 
-> exe 体积会随 Rust/tauri 小版本浮动；**前端分片的 SHA-256 才是严格校验点**。
+> **exe 不做字节级复现**：Rust 构建含时间戳与路径，体积和哈希会随工具链版本、
+> 构建目录浮动。**严格的校验点是上面三个前端分片的 SHA-256**——只要它们匹配，
+> 前端功能就与原始产物完全一致。
+>
+> 另注：exe 体积应稳定在 114 MB 上下。若明显偏大，检查 `frontend/` 里是否混入了
+> 调试文件（`.bak`/`.corrupted`/`.upstream`）——Tauri 会把 `frontend/` 整个目录
+> 嵌进去。当前重建流程不会产生这类文件。
 
 ---
 
@@ -446,23 +480,44 @@ node tools/verify_anchors.js <上游原始入口分片>
 ## 8. 常见问题
 
 **`cargo build` 报找不到 `frontend` 目录**
-先执行 §2 的 `node tools/rebuild_frontend.js`。
+先执行 §2 的 `node tools/rebuild_frontend.js`（有归档就加 `--offline`）。
 
-**`rebuild_frontend.js` 报「大小不符」**
-上游已发布新版本。需要：① 用 `tools/verify_anchors.js` 核对补丁锚点；
-② 更新脚本内 `ASSET_FILES` 的期望字节数；③ 重新跑一遍并更新 `EXPECTED_SHA`。
-**不要**跳过大小校验强行打补丁——锚点失配会产生半套改动。
+**上游出了新版 / 网站打不开 / 断网，还能构建吗？**
+能，见 [§2.3](#23-上游漂移与离线构建)。只要保留 `tools/upstream-cache/raw.tar.gz`，
+`node tools/rebuild_frontend.js --offline` 就能完全离线重建，**不受上游任何变动影响**。
+没有任何归档时才需要联网。
+
+**`rebuild_frontend.js` 报「上游资源与 pin 不符」**
+这是**刻意**的拒绝，不是 bug。脚本发现上游字节与你验证过的版本不同，就不拿未知
+字节去打旧补丁。按提示走：优先 `--offline` 用归档；确实要跟新版本再用
+`node tools/pin_upstream.js --accept-new`。
+**不要**手工改 pin 里的哈希来绕过校验。
+
+**`rebuild_frontend.js` 报 `--offline 需要 tools/upstream-cache/raw.tar.gz`**
+归档还没生成或不在这台机器上（`.gitignore` 排除，不随仓库分发）。
+在任一可联网的机器上跑一次 `node tools/rebuild_frontend.js` 然后
+`node tools/cache_frontend.js --force`，把 `tools/upstream-cache/` 复制过来即可。
+归档只含 pudone.com 的公开静态资源，不含任何私密数据。
 
 **`rebuild_frontend.js` 报补丁「命中 0 次 / 命中 2 次」**
 上游分片变了，锚点不再唯一。先跑 `verify_anchors.js` 定位，再更新对应补丁脚本。
+
+**网络明明通，脚本却报 fetch 失败**
+脚本用 `tools/http_get.js`（node:https，强制 IPv4 + 重试）而不是全局 fetch——
+实测 Node 内置 undici 对该站点会 `Connect Timeout`。若仍失败，多半是网络很慢：
+单文件可能要 1–15 分钟，脚本给了 60 秒连接超时与 4 次重试。
+建议直接改用归档离线构建，一次抓取之后就不用再联网了。
 
 **视频不显示 / 无缩略图**
 检查是否放了 `src-tauri/resources/ffmpeg.exe` 并用默认特性构建；或运行时把 `ffmpeg.exe`
 放到主程序同目录。照片功能不受影响。
 
 **双击后闪退，机器装有游戏加速器/覆盖层软件（游戏加加/GamePP 等）**
-本工程已内置两道防线（512 MB 主线程栈 + `hookguard.rs` 的 IPC 对象遮蔽）。若仍冻结：
-重启电脑清掉卡死的僵尸进程，或退出该类软件后使用。
+本工程已内置两道防线（512 MB 主线程栈 + `hookguard.rs` 的 IPC 对象遮蔽）。
+**排查顺序**：① 完全退出 GamePP（含托盘与后台服务）后重试；② 重启电脑清掉卡死的
+僵尸进程与钩子状态；③ 若日志出现 `Failed to create webview ... 灾难性故障`，
+说明 WebView2 创建被注入钩子拦截——此时**同机器上任何** Tauri/WebView2 程序都会同样
+失败，属环境问题而非本程序缺陷。可先 `tasklist | findstr GamePP` 确认。
 
 **首次扫描慢**
 正常，取决于照片总量与磁盘。二次扫描只处理新增/变更文件（缓存键为「路径|体积|修改时间」）。

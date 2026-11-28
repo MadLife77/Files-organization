@@ -115,6 +115,7 @@ pudone-photo-organizer/
 │   ├── upstream-pin.json        # ★ 固定的上游字节指纹（大小 + SHA-256）
 │   ├── cache_frontend.js        # 生成离线归档 upstream-cache/*.tar.gz
 │   ├── pin_upstream.js          # 检查/接受上游新版本
+│   ├── http_get.js              # 上游抓取用的 HTTP 客户端（强制 IPv4 + 重试）
 │   ├── patch_manual.js          # 手工改动固化（M1–M5，幂等）
 │   ├── patch_entry_final.js     # 入口分片补丁
 │   ├── patch_frontend.js        # 视频四视图
