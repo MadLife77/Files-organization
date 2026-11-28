@@ -1,0 +1,570 @@
+/*
+ * pudone 照片整理桌面版 — 桥接层 (bridge.js)
+ * ------------------------------------------------------------------
+ * 在站点应用脚本加载之前注入本文件，将浏览器 File System Access API
+ * 替换为对桌面能力的调用：
+ *   - Tauri 运行时        → window.__TAURI_INTERNALS__.invoke(cmd, args)
+ *   - 开发/测试服务器     → HTTP POST /__pudapi/<cmd>
+ * 两个后端实现完全相同的命令集，因此站点自身的前端逻辑一行不改。
+ *
+ * 模拟的 API 面（与站点代码实际使用的面一一对应）：
+ *   window.showDirectoryPicker(opts)
+ *   DirectoryHandle: values()/entries()/keys()/getDirectoryHandle/
+ *                    getFileHandle/removeEntry/queryPermission/
+ *                    requestPermission/isSameEntry/kind/name
+ *   FileHandle:      getFile()/createWritable()/move()/
+ *                    queryPermission/isSameEntry/kind/name
+ *   getFile() 返回「懒加载 File 代理」：size/lastModified 来自目录
+ *   枚举时的元数据，字节内容只在 arrayBuffer()/slice() 等被真正调用
+ *   时才一次性读取 —— 与真实 FS API 的惰性行为一致，扫描阶段不为
+ *   元数据传输任何文件字节。
+ *   createWritable() 收到懒加载 File 代理时直接调用 Rust 的
+ *   copy_file（备份/恢复/重命名的字节完全不经过 JS）。
+ */
+(function () {
+  'use strict';
+  if (window.__PUDBRIDGE__) return;
+
+  // ---------------- 传输层 ----------------
+  function resolveInvoke() {
+    var g = window.__TAURI_INTERNALS__;
+    if (g && typeof g.invoke === 'function') return function (cmd, args) { return g.invoke(cmd, args || {}); };
+    var t = window.__TAURI__;
+    if (t && t.core && typeof t.core.invoke === 'function') return function (cmd, args) { return t.core.invoke(cmd, args || {}); };
+    return null;
+  }
+  var IS_TAURI = !!resolveInvoke();
+
+  window.__PUDBRIDGE__ = { mode: IS_TAURI ? 'tauri' : 'http-dev' };
+
+  function call(cmd, args) {
+    if (IS_TAURI) {
+      var inv = resolveInvoke();
+      if (!inv) return Promise.reject(new Error('bridge: tauri invoke unavailable'));
+      return inv(cmd, args || {});
+    }
+    return fetch('/__pudapi/' + cmd, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(args || {})
+    }).then(function (r) {
+      if (!r.ok) {
+        return r.text().catch(function () { return ''; }).then(function (txt) {
+          throw new Error('bridge:' + r.status + ' ' + txt);
+        });
+      }
+      var ct = (r.headers.get('content-type') || '').toLowerCase();
+      if (ct.indexOf('application/json') >= 0) return r.json();
+      if (ct.indexOf('application/octet-stream') >= 0) return r.arrayBuffer();
+      return r.text();
+    });
+  }
+
+  function toU8(x) {
+    if (x instanceof Uint8Array) return x;
+    if (x instanceof ArrayBuffer) return new Uint8Array(x);
+    if (x && x.buffer instanceof ArrayBuffer) return new Uint8Array(x.buffer, x.byteOffset || 0, x.byteLength);
+    if (x && typeof x.byteLength === 'number') return new Uint8Array(x);
+    if (Array.isArray(x)) return new Uint8Array(x);
+    throw new Error('bridge: unexpected binary payload');
+  }
+  function u8ToB64(u8) {
+    var s = '';
+    for (var i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+
+  // ---------------- 懒加载 Blob / File ----------------
+  var MIME = {
+    jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp',
+    gif: 'image/gif', avif: 'image/avif', heic: 'image/heic', heif: 'image/heif',
+    bmp: 'image/bmp', tif: 'image/tiff', tiff: 'image/tiff'
+  };
+  function mimeOf(name) {
+    var i = name.lastIndexOf('.');
+    return (i >= 0 && MIME[name.slice(i + 1).toLowerCase()]) || 'application/octet-stream';
+  }
+
+  function lazySlice(path, size, type, start, length) {
+    var base = new Blob([], { type: type });
+    var loaded = null;
+    function load() {
+      if (!loaded) {
+        loaded = call('read_file_range', { path: path, offset: start, length: length })
+          .then(toU8);
+      }
+      return loaded;
+    }
+    return new Proxy(base, {
+      get: function (t, prop) {
+        if (prop === 'size') return length;
+        if (prop === 'type') return type;
+        if (prop === '__poPath') return path;
+        if (prop === '__poRange') return [start, length];
+        if (prop === 'arrayBuffer' || prop === 'text' || prop === 'bytes') {
+          return function () {
+            return load().then(function (u8) {
+              if (prop === 'arrayBuffer') return u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+              if (prop === 'text') return new TextDecoder().decode(u8);
+              return u8;
+            });
+          };
+        }
+        if (prop === 'stream') {
+          return function () { return load().then(function (u8) { return new Blob([u8], { type: type }).stream(); }); };
+        }
+        if (prop === 'slice') {
+          return function (s, e, ct) {
+            var st = s === undefined ? 0 : (s < 0 ? Math.max(length + s, 0) : Math.min(s, length));
+            var en = e === undefined ? length : (e < 0 ? Math.max(length + e, 0) : Math.min(e, length));
+            var len = Math.max(0, en - st);
+            return lazySlice(path, len, ct || type, start + st, len);
+          };
+        }
+        var v = t[prop];
+        return typeof v === 'function' ? v.bind(t) : v;
+      }
+    });
+  }
+
+  function makeLazyFile(path, name, size, mtime) {
+    var type = mimeOf(name);
+    var real = null;
+    function load() {
+      if (!real) {
+        real = call('read_file', { path: path }).then(toU8).then(function (u8) {
+          return new File([u8], name, { type: type, lastModified: mtime });
+        });
+      }
+      return real;
+    }
+    var base = new File([], name, { type: type, lastModified: mtime });
+    return new Proxy(base, {
+      get: function (t, prop) {
+        if (prop === 'size') return size;
+        if (prop === 'lastModified') return mtime;
+        if (prop === 'type') return type;
+        if (prop === '__poPath') return path;
+        if (prop === 'arrayBuffer' || prop === 'text' || prop === 'bytes') {
+          return function () { return load().then(function (f) { return f[prop](); }); };
+        }
+        if (prop === 'stream') {
+          return function () { return load().then(function (f) { return f.stream(); }); };
+        }
+        if (prop === 'slice') {
+          return function (start, end, ct) {
+            var s = start === undefined ? 0 : (start < 0 ? Math.max(size + start, 0) : Math.min(start, size));
+            var e = end === undefined ? size : (end < 0 ? Math.max(size + end, 0) : Math.min(end, size));
+            var len = Math.max(0, e - s);
+            return lazySlice(path, len, ct || type, s, len);
+          };
+        }
+        var v = t[prop];
+        return typeof v === 'function' ? v.bind(t) : v;
+      }
+    });
+  }
+
+  // ---------------- Handle 实现 ----------------
+  function joinPath(dir, name) { return dir ? dir + '/' + name : name; }
+
+  function PUDFileHandle(path, name, size, mtime) {
+    this.kind = 'file';
+    this.name = name;
+    this.__poPath = path;
+    this.__size = size == null ? null : size;
+    this.__mtime = mtime == null ? null : mtime;
+  }
+  PUDFileHandle.prototype = {
+    constructor: PUDFileHandle,
+    get isFile() { return true; },
+    get isDirectory() { return false; },
+    queryPermission: function () { return Promise.resolve('granted'); },
+    requestPermission: function () { return Promise.resolve('granted'); },
+    isSameEntry: function (other) { return Promise.resolve(!!other && other.__poPath === this.__poPath); },
+    getFile: function () {
+      var self = this;
+      return Promise.resolve().then(function () {
+        if (self.__size == null || self.__mtime == null) {
+          return call('stat_file', { path: self.__poPath }).then(function (st) {
+            if (!st) throw new Error('NotFoundError');
+            self.__size = st.size;
+            self.__mtime = st.mtime;
+          });
+        }
+      }).then(function () {
+        return makeLazyFile(self.__poPath, self.name, self.__size, self.__mtime);
+      });
+    },
+    createWritable: function (opts) {
+      var self = this;
+      var src = null, bufs = null, closed = false;
+      function invalidate() { self.__size = null; self.__mtime = null; }
+      var w = {
+        type: 'writable',
+        locked: false,
+        write: function (data) {
+          if (closed) return Promise.reject(new Error('InvalidStateError: writable closed'));
+          if (src === null && bufs === null) {
+            if (data && typeof data === 'object' && typeof data.__poPath === 'string' && typeof data.size === 'number') {
+              src = data.__poPath;
+              return Promise.resolve();
+            }
+            bufs = [];
+          } else if (src !== null && !(data && typeof data === 'object' && typeof data.__poPath === 'string')) {
+            return Promise.reject(new Error('bridge: mixed write payloads'));
+          }
+          return Promise.resolve().then(function () {
+            if (data instanceof Blob) {
+              return data.arrayBuffer().then(function (b) { bufs.push(new Uint8Array(b)); });
+            }
+            if (data instanceof ArrayBuffer) { bufs.push(new Uint8Array(data)); return; }
+            if (ArrayBuffer.isView(data)) { bufs.push(new Uint8Array(data.buffer, data.byteOffset, data.byteLength)); return; }
+            if (typeof data === 'string') { bufs.push(new TextEncoder().encode(data)); return; }
+            throw new Error('bridge: unsupported write payload');
+          });
+        },
+        truncate: function () { return Promise.resolve(); },
+        close: function () {
+          if (closed) return Promise.resolve();
+          closed = true;
+          if (src !== null) {
+            return call('copy_file', { src: src, dst: self.__poPath }).then(invalidate);
+          }
+          if (bufs !== null && bufs.length) {
+            var total = 0;
+            bufs.forEach(function (b) { total += b.length; });
+            var out = new Uint8Array(total);
+            var off = 0;
+            bufs.forEach(function (b) { out.set(b, off); off += b.length; });
+            return call('write_file', { path: self.__poPath, data: u8ToB64(out) }).then(invalidate);
+          }
+          return call('truncate_file', { path: self.__poPath }).then(invalidate);
+        }
+      };
+      return Promise.resolve(w);
+    },
+    move: function (destDir, newName) {
+      var self = this;
+      return call('move_file', { src: self.__poPath, dstDir: destDir.__poPath, name: newName }).then(function () {
+        self.__poPath = joinPath(destDir.__poPath, newName);
+        self.name = newName;
+        self.__size = null;
+        self.__mtime = null;
+      });
+    }
+  };
+
+  function PUDDirHandle(path, name) {
+    this.kind = 'directory';
+    this.name = name;
+    this.__poPath = path;
+  }
+  PUDDirHandle.prototype = {
+    constructor: PUDDirHandle,
+    get isDirectory() { return true; },
+    get isFile() { return false; },
+    queryPermission: function () { return Promise.resolve('granted'); },
+    requestPermission: function () { return Promise.resolve('granted'); },
+    isSameEntry: function (other) { return Promise.resolve(!!other && other.__poPath === this.__poPath); },
+    values: async function* () {
+      var entries = await call('list_dir', { path: this.__poPath });
+      for (var i = 0; i < entries.length; i++) {
+        var e = entries[i];
+        if (e.kind === 'directory') {
+          yield new PUDDirHandle(joinPath(this.__poPath, e.name), e.name);
+        } else {
+          yield new PUDFileHandle(joinPath(this.__poPath, e.name), e.name, e.size, e.mtime);
+        }
+      }
+    },
+    entries: async function* () {
+      for await (var h of this.values()) yield [h.name, h];
+    },
+    keys: async function* () {
+      for await (var h of this.values()) yield h.name;
+    },
+    getDirectoryHandle: function (name, opts) {
+      var p = joinPath(this.__poPath, name);
+      var self = this;
+      if (opts && opts.create) {
+        return call('ensure_dir', { path: p }).then(function () { return new PUDDirHandle(p, name); });
+      }
+      return call('dir_exists', { path: p }).then(function (ok) {
+        if (!ok) throw new Error('NotFoundError');
+        return new PUDDirHandle(p, name);
+      });
+    },
+    getFileHandle: function (name, opts) {
+      var p = joinPath(this.__poPath, name);
+      if (opts && opts.create) {
+        return Promise.resolve(new PUDFileHandle(p, name, null, null));
+      }
+      return call('stat_file', { path: p }).then(function (st) {
+        if (!st) throw new Error('NotFoundError');
+        return new PUDFileHandle(p, name, st.size, st.mtime);
+      });
+    },
+    removeEntry: function (name, opts) {
+      return call('delete_entry', {
+        path: joinPath(this.__poPath, name),
+        recursive: !!(opts && opts.recursive)
+      });
+    }
+  };
+
+  // ---------------- window.showDirectoryPicker ----------------
+  window.showDirectoryPicker = function (options) {
+    return call('pick_directory', {}).then(function (p) {
+      if (!p || !p.path) {
+        var err = new Error('The user aborted the request.');
+        err.name = 'AbortError';
+        throw err;
+      }
+      return new PUDDirHandle(p.path, p.name);
+    });
+  };
+
+  // ---------------- Service Worker：离线包内无意义，安全禁用 ----------------
+  try {
+    var noopSw = {
+      register: function () { return Promise.reject(new Error('bridge: sw disabled')); },
+      getRegistration: function () { return Promise.resolve(undefined); },
+      getRegistrations: function () { return Promise.resolve([]); },
+      addEventListener: function () {},
+      removeEventListener: function () {},
+      ready: new Promise(function () {})
+    };
+    if (!('serviceWorker' in navigator)) {
+      Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: noopSw });
+    } else {
+      var sw = navigator.serviceWorker;
+      sw.register = noopSw.register;
+      sw.getRegistrations = noopSw.getRegistrations;
+    }
+  } catch (e) { /* 忽略 */ }
+
+  // ---------------- IndexedDB「最近文件夹」句柄的可克隆化 ----------------
+  // 站点把 FileSystemDirectoryHandle 结构化克隆进 IndexedDB 的 meta/recent。
+  // 模拟句柄含函数无法克隆，这里对 meta 存储做两点包装：
+  //   put('recent')  → 把句柄替换为纯数据 {kind,name,__poPath}
+  //   get('recent')  → 读取后把纯数据还原为 PUDDirHandle
+  // 任何一步失败都静默降级（最近列表为空，不影响其他功能）。
+  try {
+    var idbWrapped = typeof WeakSet === 'function' ? new WeakSet() : null;
+    function reviveRecents(v) {
+      if (Array.isArray(v)) {
+        v.forEach(function (e) {
+          if (e && e.handle && typeof e.handle === 'object' &&
+              typeof e.handle.__poPath === 'string' && !e.handle.values) {
+            e.handle = new PUDDirHandle(e.handle.__poPath, e.handle.name || '');
+          }
+        });
+      }
+      return v;
+    }
+    function plainHandle(h) {
+      if (h && typeof h === 'object' && typeof h.__poPath === 'string') {
+        return { kind: 'directory', name: h.name, __poPath: h.__poPath };
+      }
+      return h;
+    }
+    var origOpen = IDBFactory.prototype.open;
+    IDBFactory.prototype.open = function () {
+      var req = origOpen.apply(this, arguments);
+      req.addEventListener('success', function () {
+        var db = req.result;
+        try {
+          if (idbWrapped && idbWrapped.has(db)) return;
+          if (idbWrapped) idbWrapped.add(db);
+          var origTx = db.transaction.bind(db);
+          db.transaction = function (stores, mode) {
+            var tx = origTx(stores, mode);
+            var origOs = tx.objectStore.bind(tx);
+            tx.objectStore = function (name) {
+              var store = origOs(name);
+              if (name !== 'meta') return store;
+              var origGet = store.get.bind(store);
+              store.get = function (key) {
+                var r = origGet(key);
+                if (key === 'recent') {
+                  r.addEventListener('success', function () {
+                    try { reviveRecents(r.result); } catch (e) { /* 忽略 */ }
+                  });
+                }
+                return r;
+              };
+              var origPut = store.put.bind(store);
+              store.put = function (value, key) {
+                if (key === 'recent' && Array.isArray(value)) {
+                  value = value.map(function (e) {
+                    return (e && e.handle) ? Object.assign({}, e, { handle: plainHandle(e.handle) }) : e;
+                  });
+                }
+                return origPut(value, key);
+              };
+              return store;
+            };
+            return tx;
+          };
+        } catch (e) { /* 忽略 */ }
+      });
+      return req;
+    };
+  } catch (e) { /* 忽略 */ }
+
+  // ---------------- 用系统默认应用打开（与资源管理器双击一致） ----------------
+  window.__pudOpen = {
+    open: function (path) {
+      return call('open_with_default', { path: path });
+    }
+  };
+
+  // ---------------- 视频分析（Rust ffmpeg 抽帧管线） ----------------
+  // 视频 goTo 站点 Worker 的 createImageBitmap 无法解码视频字节，
+  // 由 Rust 侧 analyze_video 完成：SHA-256 + 采样帧 dHash + 清晰度中位数 + 缩略图。
+  window.__pudVideo = {
+    analyze: function (path) {
+      return call('analyze_video', { path: path }).then(function (r) {
+        if (!r) throw new Error('analyze_video: empty result');
+        var out = {
+          sha: r.sha,
+          width: r.width || 0,
+          height: r.height || 0,
+          duration: r.duration || 0,
+          bitrate: r.bitrate || 0,
+          grayFrames: [],
+          blur: typeof r.blur === 'number' ? r.blur : -1,
+          decodeFailed: !!r.decode_failed,
+          error: r.error || null
+        };
+        if (r.gray_b64) {
+          var gbin = atob(r.gray_b64);
+          var gu8 = new Uint8Array(gbin.length);
+          for (var gi = 0; gi < gbin.length; gi++) gu8[gi] = gbin.charCodeAt(gi);
+          var gcount = Math.floor(gu8.length / 1024);
+          for (var gk = 0; gk < gcount; gk++) out.grayFrames.push(gu8.subarray(gk * 1024, (gk + 1) * 1024));
+        }
+        if (r.thumb_b64) {
+          var bin = atob(r.thumb_b64);
+          var u8 = new Uint8Array(bin.length);
+          for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+          out.thumb = new Blob([u8], { type: 'image/jpeg' });
+        }
+        if (out.error === 'no-ffmpeg' && !window.__pudNoFfWarned) {
+          window.__pudNoFfWarned = true;
+          try {
+            alert('视频分析需要 ffmpeg.exe 与主程序放在同一目录（照片功能不受影响）。\n\n当前视频仅列出条目与元数据，无法生成缩略图/相似度/清晰度。\n可从 gyan.dev 或 BtbN/FFmpeg-Builds 下载便携版 ffmpeg.exe。');
+          } catch (e) { /* 忽略 */ }
+        }
+        return out;
+      });
+    }
+  };
+
+  // ---------------- 路由守卫：只允许照片整理页面（其余页面一律删除） ----------------
+  (function () {
+    var ALLOW = /^\/(zh|zhHant|ja|es)?\/?photo-organizer(\/guide)?\/?([?#].*)?$/;
+    function blocked(p) { return !!p && !ALLOW.test(p); }
+    function enforce(p) {
+      if (!blocked(p)) return false;
+      try { history.replaceState(null, '', '/zh/photo-organizer'); } catch (e) {}
+      try { window.dispatchEvent(new PopStateEvent('popstate')); } catch (e) {}
+      return true;
+    }
+    var ps = history.pushState, rs = history.replaceState;
+    function wrap(orig) {
+      return function (state, title, url) {
+        try {
+          if (typeof url === 'string') {
+            var p = new URL(url, location.origin).pathname;
+            if (blocked(p)) { enforce('/zh/photo-organizer'); return undefined; }
+          }
+        } catch (e) { /* 忽略 */ }
+        return orig.apply(this, arguments);
+      };
+    }
+    history.pushState = wrap(ps);
+    history.replaceState = wrap(rs);
+    window.addEventListener('popstate', function () { enforce(location.pathname); });
+    enforce(location.pathname);
+  })();
+
+  // ---------------- 指南页悬浮按钮（↑回顶；白底黑字 + 1px 黑轮廓） ----------------
+  // ↑：下滑超过 240px 后出现，点击回顶。（❓帮助按钮仅在工具页落地态，由前端渲染）
+  (function () {
+    var btnTop = null;
+    function isGuide() { return /\/photo-organizer\/guide\/?$/.test(location.pathname); }
+    function mkTop() {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('aria-label', '回到顶部');
+      b.title = '回到顶部';
+      b.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" style="width:20px;height:20px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>';
+      b.style.cssText = 'position:fixed;right:12px;bottom:12px;width:40px;height:40px;border-radius:9999px;background:#fff;color:#000;border:none;outline:1px solid #000;outline-offset:2px;display:none;align-items:center;justify-content:center;z-index:60;cursor:pointer;box-shadow:0 10px 15px -3px rgba(0,0,0,.15);';
+      b.addEventListener('click', function () { try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (e) { window.scrollTo(0, 0); } });
+      return b;
+    }
+    function ensure() {
+      if (!document.body) return;
+      if (!isGuide()) {
+        if (btnTop && !btnTop.isConnected) btnTop = null;
+        return;
+      }
+      if (!btnTop || !btnTop.isConnected) { btnTop = mkTop(); document.body.appendChild(btnTop); }
+    }
+    function scrollYMax() {
+      var y = window.pageYOffset || document.documentElement.scrollTop || 0;
+      var fx = document.querySelector('div.fixed.overflow-auto');
+      if (fx) y = Math.max(y, fx.scrollTop);
+      return y;
+    }
+    function onScroll() {
+      if (btnTop) btnTop.style.display = isGuide() && scrollYMax() > 240 ? 'flex' : 'none';
+    }
+    window.addEventListener('scroll', onScroll, { passive: true, capture: true });
+    window.addEventListener('resize', onScroll);
+    var ps1 = history.pushState, rs1 = history.replaceState;
+    function afterNav() { setTimeout(function () { ensure(); onScroll(); }, 80); }
+    history.pushState = function () { var r = ps1.apply(this, arguments); afterNav(); return r; };
+    history.replaceState = function () { var r = rs1.apply(this, arguments); afterNav(); return r; };
+    window.addEventListener('popstate', afterNav);
+    if (document.body) { ensure(); onScroll(); } else { document.addEventListener('DOMContentLoaded', function () { ensure(); onScroll(); }); }
+  })();
+
+  // ---------------- 顶栏返回键显隐（文件处理界面与指南页显示，首页隐藏） ----------------
+  (function () {
+    var backBtn = null;
+    function isGuide() { return /\/photo-organizer\/guide\/?$/.test(location.pathname); }
+    function gridState() {
+      var bs = document.querySelectorAll('button');
+      for (var i = 0; i < bs.length; i++) {
+        var t = bs[i].textContent || '';
+        if (t.indexOf('\uD83D\uDCFC') !== -1 || t.indexOf('\uD83D\uDCFD') !== -1 || t.indexOf('\uD83C\uDF9E') !== -1) return true;
+      }
+      return false;
+    }
+    function syncBack() {
+      if (!document.body) return;
+      if (!backBtn || !backBtn.isConnected) {
+        var p = document.querySelector('header svg path[d="M19 12H5"]');
+        backBtn = p ? p.closest('a') : null;
+      }
+      if (!backBtn) return;
+      backBtn.style.display = (isGuide() || gridState()) ? '' : 'none';
+    }
+    var t1 = null;
+    new MutationObserver(function () {
+      if (t1) return;
+      t1 = setTimeout(function () { t1 = null; try { syncBack(); } catch (e) {} }, 120);
+    }).observe(document.documentElement, { childList: true, subtree: true });
+    window.addEventListener('popstate', function () { setTimeout(syncBack, 120); });
+    if (document.body) syncBack(); else document.addEventListener('DOMContentLoaded', syncBack);
+  })();
+  // ---------------- 调试辅助 ----------------
+  window.__PUD__ = {
+    call: call,
+    isTauri: function () { return !!resolveInvoke(); },
+    mode: window.__PUDBRIDGE__.mode
+  };
+})();

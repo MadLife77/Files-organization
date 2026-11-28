@@ -1,0 +1,28 @@
+[package]
+name = "pudone-photo-organizer"
+version = "1.0.0"
+description = "pudone 在线照片整理的 Windows 桌面复刻（Rust + Tauri，界面复用站点原前端）"
+authors = ["local replica"]
+edition = "2021"
+rust-version = "1.77"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rfd = "0.15"
+base64 = "0.22"
+sha2 = "0.10"
+
+[features]
+embedded-ffmpeg = []
+default = ["embedded-ffmpeg"]
+# 无 resources/ffmpeg.exe 时可用 --no-default-features 构建（视频功能降级为需 PATH 提供 ffmpeg）
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1

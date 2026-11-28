@@ -1,0 +1,338 @@
+# BUILD.md — 从零构建与复现
+
+本文是**唯一的构建权威文档**。按顺序执行完，可以从一个 `git clone` 得到与发布产物等价的
+`src-tauri/target-final/release/pudone-photo-organizer.exe`。
+
+> 前置说明：本仓库**不含 `frontend/`**。那是 pudone.com 的版权资源，不随开源仓库分发。
+> 构建的第 1 步就是用 `tools/rebuild_frontend.js` 从上游抓取并打上本项目改动。
+> 详见 [§2](#2-重建-frontendcopyrighted)。
+
+---
+
+## 目录
+
+1. [环境依赖与版本](#1-环境依赖与版本)
+2. [重建 frontend/](#2-重建-frontendcopyrighted)
+3. [内嵌 ffmpeg 的来源与放置](#3-内嵌-ffmpeg-的来源与放置)
+4. [构建 exe](#4-构建-exe)
+5. [产物校验](#5-产物校验)
+6. [devserver：不装 Rust 也能验前端](#6-devserver不装-rust-也能验前端)
+7. [测试与环境变量](#7-测试与环境变量)
+8. [常见问题](#8-常见问题)
+
+---
+
+## 1. 环境依赖与版本
+
+| 依赖 | 版本（本项目验证通过） | 用途 | 安装 |
+| --- | --- | --- | --- |
+| **Rust**（stable-msvc） | `rustc 1.100.1` / `cargo 1.100.1` | 编译 Rust 侧 | `winget install Rustlang.Rustup` 或 [rustup-init.exe](https://win.rustup.rs) `-y --default-toolchain stable-x86_64-pc-windows-msvc --profile minimal` |
+| **MSVC 生成工具 + Windows SDK** | VS Build Tools 2022（含「使用 C++ 的桌面开发」） | 提供 `link.exe` 与系统库 | 勾选 `Microsoft.VisualStudio.Component.VC.Tools.x86.x64` + `Microsoft.VisualStudio.Component.Windows11SDK.22621` |
+| **WebView2 Runtime** | Windows 10/11 一般已自带 | 运行时渲染界面 | 检查 `C:\Program Files (x86)\Microsoft\EdgeWebView\Application` 是否存在 |
+| **Node.js** | `>= 18`（本项目用 `22.12.0`） | `tools/rebuild_frontend.js`（内置 `fetch`）、devserver | [nodejs.org](https://nodejs.org/) |
+| **Python**（可选） | 3.x | `devserver/make_testphotos.py` 生成测试照片 | [python.org](https://www.python.org/) |
+
+Rust 依赖已在 `src-tauri/Cargo.toml` 固定，主要项：
+
+```toml
+tauri       = "2"      # Tauri 2（系统 WebView2）
+serde       = "1"
+serde_json  = "1"
+rfd         = "0.15"   # 原生文件夹选择对话框
+base64      = "0.22"   # 视频帧数据传给前端
+sha2        = "0.10"   # 视频流式 SHA-256
+```
+
+`src-tauri/Cargo.lock` **已提交**，用于锁定完整的传递依赖树，保证可复现构建。
+
+---
+
+## 2. 重建 frontend/（COPYRIGHTED）
+
+### 为什么不在仓库里
+
+`frontend/` 是从 `https://pudone.com/zh/photo-organizer` 抓取的站点前端资源
+（HTML / CSS / JS / Worker / 图标）。**其版权归 pudone! 所有**，本项目仅按需求用于
+个人本地复刻。公开开源仓库不能包含这些资源，否则等同于再分发他人版权物。
+
+### 一条命令重建
+
+```bash
+# 在仓库根目录执行
+node tools/rebuild_frontend.js
+```
+
+脚本会：
+
+1. 从 `https://pudone.com` 抓取全部 15 个哈希命名的 JS/CSS 分片 + 4 个静态资源 + 4 个路由 HTML；
+2. **逐文件校验字节数**（大小不符立即中止，避免拿错上游版本继续打补丁）；
+3. 对 `index.html` 注入两处桌面化改动（去掉 Analytics、注入路径归一化 + `bridge.js`）；
+4. 按固定顺序打上全部补丁（见下）；
+5. 打印三个主分片的 SHA-256，并与 `EXPECTED_SHA` 比对。
+
+产物落在 `frontend/`，与发布 exe 内嵌的资源**字节级一致**。
+
+### index.html 的两处修改
+
+站点原版 HTML 只做两处改动（其余逐字节保持原样）：
+
+1. **删除 Google Analytics**——移除 `googletagmanager` 脚本与 `google-adsense-account` meta，
+   保证运行时**不发起任何外部请求**。
+2. **注入两个引导脚本**，位置在任何应用脚本之前：
+   - *路径归一化*：把 `/zh/photo-organizer/index.html` 归一回 `/zh/photo-organizer`，
+     让 React Router 看到与网站一致的路径；
+   - *`<script src="/bridge.js">`*：桌面桥接层，把 File System Access API 换成 Tauri IPC。
+
+### 补丁链（顺序敏感）
+
+`tools/` 下这些脚本必须按下表顺序执行（`rebuild_frontend.js` 已内置）：
+
+| 阶段 | 脚本 | 作用 |
+| --- | --- | --- |
+| A | `patch_entry_final.js` | 入口分片：删 logo/分享/全屏/胶囊顶栏、⋮ 菜单改右侧抽屉、删「加入我的」「反馈」、指南页精简、`seo.useFree` 改文案 |
+| A | `patch_manual.js` | **手工改动固化**：M1 返回键改发 `pud-home` 事件、M2 监听 `pud-home` 清空文件夹态、M3 五语言补 `po.nVideos`/`po.nFiles`/`po.top20v`、M5 隐藏原悬浮坞 |
+| B | `patch_frontend.js` | 视频四视图：扩展名白名单、`VIDEO_EXTS`、视图键、i18n、`GtVideo` 聚类、码率低质判定 |
+| B | `patch_followup.js` | 视频分析用绝对路径（`__poPath`）、分析失败不写缓存、统计口径按照片计 |
+| B | `patch_followup2.js` | 相似视频度量从 min-link 汉明改为 **32×32 灰度 SAD**（`grayFrames`） |
+| B | `patch_round5.js` | 双击/详情预览接入系统默认应用（视频分支） |
+| B | `patch_round6.js` | 双击/详情预览改为**全类型**都走系统默认应用 |
+| B | `patch_round10a.js` | 标签重组（全部照片/全部视频/全部文件）、排序控件扩到三视图、落地页恢复 ❓、计数合并 |
+| C | `patch_manual.js --late` | **手工改动固化**：M4 把 M3 的新键接到渲染点（`grayFrames` 透传、分组量词、Top20 条与文案切换） |
+
+> **为什么分两阶段调用 `patch_manual.js`**：M4 修改的行由阶段 B 的 `patch_frontend.js`
+> 生成，必须等它执行完才存在。阶段 C 因此单独调用。
+
+`patch_round7a/7b/7b2/8a/8b/8fix/10bc/10c/10e/fixheader/fixheader2` 是历史中间稿，
+其最终效果已被 `patch_entry_final.js` + 本项目的 `bridge.js` 取代，**不再参与构建**，
+保留仅为追溯锚点与做 `verify_anchors.js` 校验。
+
+### 复原失败的降级表现
+
+`frontend/` 缺失时：
+
+- **`cargo build` 会直接失败**——`tauri.conf.json` 的 `frontendDist` 指向 `../frontend`，
+  构建脚本找不到资源目录。这是刻意的：宁可构建失败，也不要产出一个打不开的 exe。
+- **`devserver` 无法启动**——`server.js` 静态托管 `../frontend`。
+
+所以顺序必须是：先 `node tools/rebuild_frontend.js`，再 `cargo build`。
+
+---
+
+## 3. 内嵌 ffmpeg 的来源与放置
+
+### 为什么要它
+
+视频无法用浏览器图像 API 解码，也没有跨平台内置解码器。视频检测（重复/相似/模糊/大文件）
+全部依赖 ffmpeg 抽帧：均匀采样 6 帧 → 32×32 灰度 SAD、128×128 拉普拉斯清晰度、流式 SHA-256、
+256px JPEG 缩略图。**照片功能完全不需要 ffmpeg。**
+
+### 版本与来源
+
+| 项 | 值 |
+| --- | --- |
+| 版本 | **ffmpeg 9.0.2 essentials build** |
+| 来源 | [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) 的 `ffmpeg-release-essentials.zip` |
+| 平台 | `ffmpeg.exe`（Windows x64 静态构建） |
+| 体积 | 约 **105 MB**（`105,423,872` 字节） |
+| 许可 | essentials 构建**含 GPL 组件**（`--enable-gpl --enable-version3`），随包分发需一并提供其许可文本 |
+
+下载后解压，取其中的 `ffmpeg.exe`，放到：
+
+```
+src-tauri/resources/ffmpeg.exe
+```
+
+`src-tauri/src/video.rs` 通过 `include_bytes!("../resources/ffmpeg.exe")` 把它**编译进 exe**，
+首次分析视频时自动释放到 `%LOCALAPPDATA%\local.photo-organizer.pudone\bin\ffmpeg.exe` 并复用。
+因此 `target-final/release/pudone-photo-organizer.exe` 才有约 115 MB。
+
+### 找不到文件时
+
+- `Cargo.toml` 的默认特性 `embedded-ffmpeg` 需要该文件存在。**没有它请显式关闭特性**：
+
+  ```bash
+  cd src-tauri
+  cargo build --release --no-default-features
+  ```
+
+  这样视频功能退化为运行时查找 ffmpeg，exe 也回到约 8.5 MB。
+
+### 运行时查找优先级
+
+可运行时的 ffmpeg 解析顺序（见 `video.rs::locate_ffmpeg`）：
+
+1. `PUD_FFMPEG` 环境变量指定的路径
+2. 主程序同目录（或同目录 `bin\`）下的 `ffmpeg.exe`——**可自行替换版本**
+3. exe 内嵌版（释放到应用数据目录）
+4. 系统 `PATH` 中的 `ffmpeg`
+
+没有可用 ffmpeg 时：视频条目仍会被列出，但标记「无法分析」并弹提示；**照片功能不受影响**。
+
+---
+
+## 4. 构建 exe
+
+```bash
+# 0. 前置：已完成 §2 的 node tools/rebuild_frontend.js，且 frontend/ 存在
+# 0. 前置：已按 §3 放置 src-tauri/resources/ffmpeg.exe（或决定用 --no-default-features）
+
+cd src-tauri
+
+# 1. 可选：跑 Rust command 层单元测试（不需要图形界面）
+cargo test --release
+
+# 2. 构建
+cargo build --release
+```
+
+产物：**`src-tauri/target/release/pudone-photo-organizer.exe`**
+
+发布用的 `target-final/` 目录只是同一份代码换了个 `CARGO_TARGET_DIR` 的构建目录，
+若要严格复现发布路径：
+
+```bash
+cd src-tauri
+CARGO_TARGET_DIR=target-final cargo build --release
+# → src-tauri/target-final/release/pudone-photo-organizer.exe
+```
+
+`tauri.conf.json` 中 `bundle.active = false`（不生成安装器/MSI），exe 为单文件，
+可任意改名或复制到别处双击运行。
+
+构建耗时：首次约 2–15 分钟（取决于网络拉 crate），增量构建很快。
+
+### 主线程栈（`.cargo/config.toml`）
+
+`src-tauri/.cargo/config.toml` 把主线程栈保留空间设为 512 MB：
+
+```toml
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-args=/STACK:536870912"]
+```
+
+原因：某些常驻注入型软件（如游戏加加/GamePP 的覆盖层钩子）会在窗口与 WebView2 初始化
+链路上反复重试，默认栈在深调用链下可能溢出导致闪退。只是**保留**而非提交，无内存代价。
+若你的机器没有此类软件，可删除该文件恢复默认。
+
+---
+
+## 5. 产物校验
+
+### 前端分片（`tools/rebuild_frontend.js` 会自动比对）
+
+| 文件 | 字节数 | SHA-256 |
+| --- | --- | --- |
+| `frontend/assets/index-CfLTES7r.js` | 1,058,793 | `d9eca17e4c91fc7c97c885d70779b125da30b700ffa3e98faa21aaa13347778e` |
+| `frontend/assets/index-Rt5cYZTs.js` | 97,247 | `b2caa967fdd3f6f0514f90967f7c3b06c3057fbc9e3cfb27ae83b83ad5e37aed` |
+| `frontend/assets/ToolPageWrapper-9hNFy47P.js` | 9,505 | `899a35d84136491add599f67e76fcc35376857d0d2a622e42c93eea36c3d5ebf` |
+| `frontend/assets/index-C9H08oP3.css` | 397,563 | （未经修改，与上游一致） |
+| `frontend/assets/index-Dd60Erq8.js` | 18,050 | （未经修改，与上游一致） |
+
+### 上游原始分片（打补丁前，用于核对版本）
+
+| 文件 | 字节数 |
+| --- | --- |
+| `assets/index-CfLTES7r.js` | 1,060,406 |
+| `assets/index-Rt5cYZTs.js` | 91,947 |
+| `assets/ToolPageWrapper-9hNFy47P.js` | 9,544 |
+
+### 最终 exe
+
+| 构建方式 | 期望体积 | 说明 |
+| --- | --- | --- |
+| 默认（内嵌 ffmpeg） | **114,970,624 B**（约 110 MiB） | 与发布产物一致（若 Rust 工具链版本一致） |
+| `--no-default-features` | 约 8.5 MB | 不内嵌 ffmpeg |
+
+> exe 体积会随 Rust/tauri 小版本浮动；**前端分片的 SHA-256 才是严格校验点**。
+
+---
+
+## 6. devserver：不装 Rust 也能验前端
+
+在没有 Rust 环境（或不想等编译）时，可以用 devserver 完整验证前端 + bridge 逻辑。
+它实现与 Tauri 命令**完全相同**的命令集，只是走 HTTP 而不是 IPC。
+
+```bash
+cd devserver
+
+# 1. 生成 17 张可精确预期结果的测试照片（可选，需 Python 3 + Pillow）
+python make_testphotos.py
+
+# 2. 启动（默认 8377 端口，默认静态目录 ../frontend）
+node server.js
+```
+
+然后浏览器打开 `http://127.0.0.1:8377/zh/photo-organizer`，点「选择照片文件夹」，
+会自动加载 `devserver/testphotos`。
+
+```bash
+# 自定义测试目录与端口
+node server.js D:\some\photos 9000
+```
+
+**前置**：`frontend/` 必须存在（先跑 §2）。
+
+其它文件：
+
+| 文件 | 用途 |
+| --- | --- |
+| `devserver/cdp-eval.js` | 通过 CDP 对运行中的 exe 驱动页面求值（调试/自动化） |
+| `devserver/make_testphotos.py` | 生成 17 张测试照片集 |
+| `devserver/testphotos/` | （生成物，已 gitignore） |
+
+---
+
+## 7. 测试与环境变量
+
+### 单元测试
+
+```bash
+cd src-tauri
+cargo test --release
+```
+
+覆盖 Rust 命令层：`list_dir`/`stat_file`/`read_file_range` 往返、写/截断/复制/移动/删除、
+`laplacian_variance` 锐利度排序、内嵌 ffmpeg 原子释放、`parse_probe` 字段解析。
+
+### 前端锚点校验
+
+确认补丁锚点在上游原始分片上仍唯一命中（换上游版本后先跑这个）：
+
+```bash
+node tools/verify_anchors.js <上游原始入口分片>
+```
+
+### 自动化钩子（环境变量，仅测试用）
+
+| 环境变量 | 作用 |
+| --- | --- |
+| `PUD_AUTO_PICK=<目录>` | 点「选择照片文件夹」时跳过对话框，直接返回指定目录（CI/自动化验收） |
+| `PUD_DATA_DIR=<目录>` | 覆盖 WebView2 数据目录（默认 `%LOCALAPPDATA%\local.photo-organizer.pudone`） |
+| `PUD_FFMPEG=<路径>` | 指定 ffmpeg 可执行文件，优先级最高 |
+| `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9223` | 开 CDP 调试端口（配合 `devserver/cdp-eval.js`） |
+
+---
+
+## 8. 常见问题
+
+**`cargo build` 报找不到 `frontend` 目录**
+先执行 §2 的 `node tools/rebuild_frontend.js`。
+
+**`rebuild_frontend.js` 报「大小不符」**
+上游已发布新版本。需要：① 用 `tools/verify_anchors.js` 核对补丁锚点；
+② 更新脚本内 `ASSET_FILES` 的期望字节数；③ 重新跑一遍并更新 `EXPECTED_SHA`。
+**不要**跳过大小校验强行打补丁——锚点失配会产生半套改动。
+
+**`rebuild_frontend.js` 报补丁「命中 0 次 / 命中 2 次」**
+上游分片变了，锚点不再唯一。先跑 `verify_anchors.js` 定位，再更新对应补丁脚本。
+
+**视频不显示 / 无缩略图**
+检查是否放了 `src-tauri/resources/ffmpeg.exe` 并用默认特性构建；或运行时把 `ffmpeg.exe`
+放到主程序同目录。照片功能不受影响。
+
+**双击后闪退，机器装有游戏加速器/覆盖层软件（游戏加加/GamePP 等）**
+本工程已内置两道防线（512 MB 主线程栈 + `hookguard.rs` 的 IPC 对象遮蔽）。若仍冻结：
+重启电脑清掉卡死的僵尸进程，或退出该类软件后使用。
+
+**首次扫描慢**
+正常，取决于照片总量与磁盘。二次扫描只处理新增/变更文件（缓存键为「路径|体积|修改时间」）。

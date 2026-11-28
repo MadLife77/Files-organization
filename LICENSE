@@ -1,0 +1,43 @@
+MIT License
+
+Copyright (c) 2026 pudone-photo-organizer contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------------
+SCOPE OF THIS LICENSE
+
+This MIT license covers ONLY the original code of this project:
+
+  - src-tauri/           (Rust: Tauri commands, video analysis, hookguard)
+  - frontend/bridge.js   (desktop bridge layer)
+  - tools/               (frontend rebuild and patch scripts)
+  - devserver/           (HTTP dev server and test-data generators)
+  - BUILD.md, README.md, 使用说明.md, NOTICE
+
+It does NOT cover, and this repository does NOT distribute:
+
+  - The contents of frontend/ other than bridge.js. Those are the copyrighted
+    front-end assets of pudone! (https://pudone.com), redistributed by no one
+    here. They are obtained at build time by tools/rebuild_frontend.js and are
+    for personal local use only. See NOTICE.
+
+  - ffmpeg.exe. It is an independent third-party program distributed under its
+    own license (the "essentials" build includes GPL components). If you
+    redistribute it, you must include its license text as well. See NOTICE.

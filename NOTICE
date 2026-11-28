@@ -1,0 +1,84 @@
+# NOTICE — 第三方版权与许可
+
+本项目自有代码采用 MIT（见 `LICENSE`）。以下内容**不属于本项目**，各自版权与许可如下。
+
+---
+
+## 1. pudone! 前端资源（不随本仓库分发）
+
+`frontend/` 目录中除 `bridge.js` 之外的全部内容——HTML、CSS、JavaScript 分片、Web Worker、
+图标、manifest——抓取自：
+
+> https://pudone.com/zh/photo-organizer
+
+**版权归 pudone! 所有。** 站点为免费工具、无需登录，`robots.txt` 对所有抓取放行
+（`User-agent: *` / `Allow: /`）。
+
+**本项目对这些资源的使用范围**：按需求说明用于个人本地复刻，形成离线桌面版。
+**不得再分发**。因此：
+
+- 本开源仓库**不包含**这些资源（`.gitignore` 已排除 `frontend/`）；
+- 构建前由 `tools/rebuild_frontend.js` 从上游实时抓取；
+- 若你要基于本项目发布自己的版本，必须把 `frontend/` 替换为你自绘的界面，
+  或自行取得权利人的授权。
+
+**替代方案**：以 `frontend/` 为骨架保留 `bridge.js` 的 API 面（File System Access API 的
+子集），将站点资源替换为自绘 UI。Rust 侧与命令集无需改动。
+
+### index.html 的两处修改（属于本项目的改动）
+
+为桌面化所做的两处修改本身是本项目的代码（见 `BUILD.md §2`）：删除 Google Analytics
+以保证零外部请求；注入路径归一化脚本与 `bridge.js` 引导。
+
+---
+
+## 2. FFmpeg（不随本仓库分发）
+
+| 项 | 值 |
+| --- | --- |
+| 版本 | ffmpeg 9.0.2 essentials build |
+| 来源 | https://www.gyan.dev/ffmpeg/builds/ |
+| 许可 | **GPL**（该构建启用 `--enable-gpl --enable-version3`，链接 x264/x265 等 GPL 组件） |
+| 许可全文 | https://ffmpeg.org/legal.html 、https://www.gnu.org/licenses/gpl-3.0.html |
+
+`ffmpeg.exe` 由使用者自行下载并放到 `src-tauri/resources/ffmpeg.exe`，随后被
+`include_bytes!` 编译进 exe。**若你分发含内嵌 ffmpeg 的 exe，必须同时提供 FFmpeg 的
+许可文本与源码获取方式**（GPL 合规要求）。
+
+本项目的 MIT 许可**不覆盖** ffmpeg。
+
+---
+
+## 3. 行为设计参考：videoduplicatefinder
+
+视频检测的**行为语义**参考了：
+
+> https://github.com/0x90d/videoduplicatefinder （AGPL-3.0）
+
+参考的具体点：均匀百分比采样、灰度 SAD、时长容差预过滤、暗帧/黑白像素过滤思想。
+
+**本项目的实现为独立编写，未复制其任何源码。** 因此本项目不因该参考而受 AGPL 约束。
+
+> ⚠️ 若未来你直接采用该项目的代码片段，**整个项目需转为 AGPL-3.0**。
+
+---
+
+## 4. Rust / Tauri 依赖
+
+`src-tauri/Cargo.lock` 锁定的全部 crate 各自的许可（多为 MIT / Apache-2.0）随 crates.io
+元数据提供。生成依赖许可清单：
+
+```bash
+cd src-tauri
+cargo install cargo-license   # 一次性
+cargo license
+```
+
+发行二进制时，建议随附该清单以满足各依赖的署名要求。
+
+---
+
+## 5. 其它
+
+- 应用图标 `src-tauri/icons/icon.ico` 由 `src-tauri/icons/make_icon.py` 生成，属于本项目。
+- 「游戏加加 / GamePP」等品牌名称仅用于描述兼容性问题，商标归各自所有者。
