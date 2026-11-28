@@ -308,8 +308,9 @@ cd pudone-photo-organizer
 # ── 1. 重建前端 ────────────────────────────────────────────────
 # 有本地归档时（推荐，离线、不受上游影响）：
 node tools/rebuild_frontend.js --offline
-# 无归档时（需要能访问 pudone.com）：
+# 无归档时（需要能访问 pudone.com；会自动探测系统代理，也可显式指定）：
 node tools/rebuild_frontend.js
+HTTPS_PROXY=http://127.0.0.1:7897 node tools/rebuild_frontend.js   # 显式走代理
 # 期望看到三个 ✓ 的 SHA-256 指纹
 
 # ── 2. 放置 ffmpeg（视频功能需要；只要照片可跳过并用 --no-default-features）──
@@ -502,11 +503,31 @@ node tools/verify_anchors.js <上游原始入口分片>
 **`rebuild_frontend.js` 报补丁「命中 0 次 / 命中 2 次」**
 上游分片变了，锚点不再唯一。先跑 `verify_anchors.js` 定位，再更新对应补丁脚本。
 
-**网络明明通，脚本却报 fetch 失败**
+**网络明明通，脚本却报 fetch 失败 / 抓得很慢**
 脚本用 `tools/http_get.js`（node:https，强制 IPv4 + 重试）而不是全局 fetch——
-实测 Node 内置 undici 对该站点会 `Connect Timeout`。若仍失败，多半是网络很慢：
-单文件可能要 1–15 分钟，脚本给了 60 秒连接超时与 4 次重试。
-建议直接改用归档离线构建，一次抓取之后就不用再联网了。
+实测 Node 内置 undici 对该站点会 `Connect Timeout`。
+
+**抓取会走系统代理吗？** 会，但需要它自己找到。`node:https` 不像浏览器那样自动
+读系统代理设置，所以 `http_get.js` 按以下顺序探测：
+
+1. 环境变量 `HTTPS_PROXY` / `https_proxy` / `HTTP_PROXY` / `http_proxy`（优先）
+2. 本机常见代理端口（7897 / 7890 / 10809 / 1080 / 8080 …）逐个探测，第一个在监听的就用
+3. 都没有 → 直连
+
+实测差异极大：直连单文件 1060406 B 要 **199.8 秒**，走本地代理 **0.3 秒**。
+如果你知道代理地址，直接指定最稳：
+
+```bash
+HTTPS_PROXY=http://127.0.0.1:7897 node tools/rebuild_frontend.js
+```
+
+强制不走代理（排查代理本身的问题时用）：
+
+```bash
+NO_PROXY=1 node tools/rebuild_frontend.js
+```
+
+建议无论如何都生成一次归档，之后 `--offline` 就再也不用碰网络。
 
 **视频不显示 / 无缩略图**
 检查是否放了 `src-tauri/resources/ffmpeg.exe` 并用默认特性构建；或运行时把 `ffmpeg.exe`
