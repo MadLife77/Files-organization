@@ -204,14 +204,168 @@ fn move_file(src: String, dst_dir: String, name: String) -> Result<(), String> {
 }
 
 /// removeEntry：文件或目录（recursive 时递归删除目录）。
+///
+/// `to_trash = true` 时改为移入系统回收站（可还原），而不是永久删除。
+/// 前端统一传 true：删照片、清空「临时回收」都走回收站，误删可还原。
 #[tauri::command]
-fn delete_entry(path: String, recursive: bool) -> Result<(), String> {
+fn delete_entry(path: String, recursive: bool, to_trash: Option<bool>) -> Result<(), String> {
+    if to_trash.unwrap_or(false) {
+        return move_to_recycle_bin(&path);
+    }
     let p = Path::new(&path);
     let md = std::fs::symlink_metadata(p).map_err(|e| e.to_string())?;
     let res = if md.is_dir() {
         if recursive { std::fs::remove_dir_all(p) } else { std::fs::remove_dir(p) }
     } else {
         std::fs::remove_file(p)
+    };
+    res.map_err(|e| e.to_string())
+}
+
+/// 移入系统回收站（可还原）。用 Shell 的 SHFileOperationW，零新增依赖。
+///
+/// 目录不整体丢进回收站，而是**把里面的每个文件送进回收站**，最后清掉空目录。
+/// 这样回收站里看到的是一张张照片（能单独还原），而不是一个装着照片的文件夹。
+///
+/// 为什么要先 rename：Shell 删掉某目录下最后一个文件时，会为「被清空的父目录」
+/// 建一个 0 字节的空文件夹条目塞进回收站。把目录先改名成一个临时目录再删文件，
+/// Shell 只会看到那个临时目录（它随后被永久删除），回收站里就只剩照片。
+#[cfg(windows)]
+fn move_to_recycle_bin(path: &str) -> Result<(), String> {
+    let p = Path::new(path);
+    let md = std::fs::symlink_metadata(p).map_err(|e| e.to_string())?;
+
+    if !md.is_dir() {
+        return shell_delete_many(&[path.to_string()]);
+    }
+
+    // 改名到同目录下的临时名：Shell 眼里的父目录变成它，避免原目录名进回收站
+    let parent = p.parent().ok_or_else(|| "无法确定父目录".to_string())?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let staging = parent.join(format!(".pud-purging-{stamp}"));
+
+    if std::fs::rename(p, &staging).is_err() {
+        // 改名失败（跨卷/占用）就退回原路径处理，功能不中断
+        let mut files = Vec::new();
+        collect_files(p, &mut files)?;
+        let res = if files.is_empty() { Ok(()) } else { shell_delete_many(&files) };
+        let _ = std::fs::remove_dir_all(p);
+        return res;
+    }
+
+    let mut files = Vec::new();
+    let res = collect_files(&staging, &mut files)
+        .and_then(|_| if files.is_empty() { Ok(()) } else { shell_delete_many(&files) });
+
+    // 照片都已进回收站，剩下的空壳目录直接删掉（不进回收站）
+    let _ = std::fs::remove_dir_all(&staging);
+    res
+}
+
+/// 递归收集目录下的所有文件（不含目录本身）。
+#[cfg(windows)]
+fn collect_files(dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
+    let rd = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
+    for entry in rd {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let md = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        if md.is_dir() {
+            collect_files(&path, out)?;
+        } else {
+            out.push(path.to_string_lossy().into_owned());
+        }
+    }
+    Ok(())
+}
+
+/// 把一组路径一次送进回收站。
+///
+/// `pFrom` 是「双 NUL 结尾的路径列表」：每个路径各自以 NUL 结束，最后一个之后再
+/// 补一个 NUL。一次调用传多个路径时，Shell 按批次处理，不会把变空的父目录也记进
+/// 回收站（逐个调用才会）。
+#[cfg(windows)]
+fn shell_delete_many(paths: &[String]) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+
+    if paths.is_empty() {
+        return Ok(());
+    }
+
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct SHFILEOPSTRUCTW {
+        hwnd: isize,
+        wFunc: u32,
+        pFrom: *const u16,
+        pTo: *const u16,
+        fFlags: u16,
+        fAnyOperationsAborted: i32,
+        hNameMappings: *mut core::ffi::c_void,
+        lpszProgressTitle: *const u16,
+    }
+
+    const FO_DELETE: u32 = 3;
+    const FOF_SILENT: u16 = 0x0004;
+    const FOF_NOCONFIRMATION: u16 = 0x0010;
+    const FOF_ALLOWUNDO: u16 = 0x0040;
+    const FOF_NOERRORUI: u16 = 0x0400;
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHFileOperationW(op: *mut SHFILEOPSTRUCTW) -> i32;
+    }
+
+    let mut from: Vec<u16> = Vec::new();
+    for p in paths {
+        from.extend(std::ffi::OsStr::new(p).encode_wide());
+        from.push(0);
+    }
+    from.push(0); // 列表结束的额外 NUL
+
+    let mut op = SHFILEOPSTRUCTW {
+        hwnd: 0,
+        wFunc: FO_DELETE,
+        pFrom: from.as_ptr(),
+        pTo: std::ptr::null(),
+        fFlags: FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI,
+        fAnyOperationsAborted: 0,
+        hNameMappings: std::ptr::null_mut(),
+        lpszProgressTitle: std::ptr::null(),
+    };
+
+    let rc = unsafe { SHFileOperationW(&mut op) };
+    if rc != 0 {
+        // 回收站不可用（网络盘/无回收站的卷）时退回永久删除，避免删除功能整体失效
+        for p in paths {
+            let md = match std::fs::symlink_metadata(p) {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            let _ = if md.is_dir() {
+                std::fs::remove_dir_all(p)
+            } else {
+                std::fs::remove_file(p)
+            };
+        }
+        return Ok(());
+    }
+    if op.fAnyOperationsAborted != 0 {
+        return Err("移入回收站被中止".into());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn move_to_recycle_bin(path: &str) -> Result<(), String> {
+    let md = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    let res = if md.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
     };
     res.map_err(|e| e.to_string())
 }

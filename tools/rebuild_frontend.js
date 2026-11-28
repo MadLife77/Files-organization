@@ -77,9 +77,10 @@ const PHASE_B = [
 ];
 
 // 打完全部补丁后三个主分片应有的 SHA-256
+// 注：index-Rt5cYZTs.js 因 patch_trash.js（备份目录改名「临时回收」）而变化。
 const EXPECTED_SHA = {
   'index-CfLTES7r.js': 'd9eca17e4c91fc7c97c885d70779b125da30b700ffa3e98faa21aaa13347778e',
-  'index-Rt5cYZTs.js': 'b2caa967fdd3f6f0514f90967f7c3b06c3057fbc9e3cfb27ae83b83ad5e37aed',
+  'index-Rt5cYZTs.js': 'bdb509da5bc9ed06f68198dbc3f7d909503ad1032f6745d66542c05aabd9b76a',
   'ToolPageWrapper-9hNFy47P.js': '899a35d84136491add599f67e76fcc35376857d0d2a622e42c93eea36c3d5ebf',
 };
 
@@ -469,6 +470,9 @@ function applyPatches() {
 
   log('   阶段 C：手工改动 M4（把新 i18n 键接到渲染点，须在 patch_frontend 之后）');
   runTool('patch_manual.js', [entry, tool, '--late']);
+
+  log('   阶段 D：备份目录改名「临时回收」+ 兼容旧名（须在 i18n 补丁之后）');
+  runTool('patch_trash.js', [tool]);
 }
 
 // ---------------------------------------------------------------------------

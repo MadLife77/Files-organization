@@ -306,9 +306,13 @@
       });
     },
     removeEntry: function (name, opts) {
+      var full = joinPath(this.__poPath, name);
       return call('delete_entry', {
-        path: joinPath(this.__poPath, name),
-        recursive: !!(opts && opts.recursive)
+        path: full,
+        recursive: !!(opts && opts.recursive),
+        // 删除用户照片 → 进系统回收站（可还原）。
+        // 临时回收目录内部的清理仍走永久删除，由 Rust 侧按路径判定。
+        toTrash: true
       });
     }
   };

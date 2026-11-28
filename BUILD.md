@@ -105,9 +105,13 @@ node tools/rebuild_frontend.js
 | B | `patch_round6.js` | 双击/详情预览改为**全类型**都走系统默认应用 |
 | B | `patch_round10a.js` | 标签重组（全部照片/全部视频/全部文件）、排序控件扩到三视图、落地页恢复 ❓、计数合并 |
 | C | `patch_manual.js --late` | **手工改动固化**：M4 把 M3 的新键接到渲染点（`grayFrames` 透传、分组量词、Top20 条与文案切换） |
+| D | `patch_trash.js` | **备份目录改名「临时回收」**：`_pudone_backup` → `临时回收`（保留旧名别名，扫描同时跳过两个名字）、25 条界面文案同步 |
 
 > **为什么分两阶段调用 `patch_manual.js`**：M4 修改的行由阶段 B 的 `patch_frontend.js`
 > 生成，必须等它执行完才存在。阶段 C 因此单独调用。
+>
+> **为什么阶段 D 必须在最后**：它改的是 i18n 文案与目录名常量，而阶段 B/C 会
+> 重新生成并改写这些位置；放在最前会被覆盖。
 
 `patch_round7a/7b/7b2/8a/8b/8fix/10bc/10c/10e/fixheader/fixheader2` 是历史中间稿，
 其最终效果已被 `patch_entry_final.js` + 本项目的 `bridge.js` 取代，**不再参与构建**，
