@@ -2,7 +2,7 @@
 name = "pudone-photo-organizer"
 version = "1.0.0"
 description = "pudone 在线照片整理的 Windows 桌面复刻（Rust + Tauri，界面复用站点原前端）"
-authors = ["local replica"]
+authors = ["MadLife77"]
 edition = "2021"
 rust-version = "1.77"
 

@@ -1,0 +1,107 @@
+{
+  "_comment": "Pinned upstream snapshot. These are the exact bytes this project was built and verified against. tools/rebuild_frontend.js prefers these hashes and refuses anything that does not match. Do NOT edit by hand: regenerate with `node tools/pin_upstream.js` from a verified build (see BUILD.md §2.3).",
+  "pinnedAt": "2026-11-29",
+  "upstreamBase": "https://pudone.com",
+  "assets": {
+    "index-CfLTES7r.js": {
+      "size": 1060406,
+      "sha256": "edfd8bae1f7578a7e2b6366711d7b52df94359d82148ac0439743df639bb8160"
+    },
+    "index-Rt5cYZTs.js": {
+      "size": 91947,
+      "sha256": "95e605becff8e3dd76ab244e506426a8f5e62d95b4c3fab1bd38f8e0e661faaf"
+    },
+    "index-C9H08oP3.css": {
+      "size": 397563,
+      "sha256": "fba4022280d5c45e6f07cce19e1a713c64d2a99980235fc0541dcf0672ed44b7"
+    },
+    "index-Dd60Erq8.js": {
+      "size": 18050,
+      "sha256": "55e0627529cc8aeab4c1106435d911e8524196a931aebf5b567a87b4fa551cbd"
+    },
+    "ToolPageWrapper-9hNFy47P.js": {
+      "size": 9544,
+      "sha256": "80e25957f59948e9640f3782bee13f8b9a1ae2728109652fb03ab6926826c5ef"
+    },
+    "worker-7Giz_yFW.js": {
+      "size": 1368,
+      "sha256": "170c62b7e5f6a91050e3dbdbd5bf89e4627d5d0e8cec4877e1222611591c1976"
+    },
+    "photo-organizer--ZTGf_K3.js": {
+      "size": 5359,
+      "sha256": "e0feda5a02287c9c06b2a0a66d63fba3b946c2bd0012a5712af148cdb6c161ce"
+    },
+    "photo-organizer-Cm91nWet.js": {
+      "size": 4527,
+      "sha256": "8e112c996b2dc342b89f7648981711a5ad40c26db997b094f068ae123f101ae1"
+    },
+    "photo-organizer-DQu-o4SD.js": {
+      "size": 4977,
+      "sha256": "29e59d2fced873ab79c4339b613868951f8c3f740d1e1d71433e560dcda7aaee"
+    },
+    "photo-organizer-DfUVYpOH.js": {
+      "size": 4539,
+      "sha256": "29a7a236b9429df27093b2ec7082c82759a61e1c64ca86637b681a793fa7c70d"
+    },
+    "photo-organizer-lLHd4Edy.js": {
+      "size": 6124,
+      "sha256": "2b3cd8131720bfc99842ba464b72dd827241ff886923189d9f26a7e82ff88540"
+    },
+    "ShareButton-JYL_rFCJ.js": {
+      "size": 1205,
+      "sha256": "9c5c3e48f499d6ee8a9f29b88a808dbeae25db30d7b288e00cd7c73c29c02c84"
+    },
+    "client-DDO2n7Se.js": {
+      "size": 4731,
+      "sha256": "388e4f17c0837286d0d434b275b3c8d7bf926c294a4e3ee1bf23c0261f356690"
+    },
+    "full.esm-DoFl4RTa.js": {
+      "size": 75293,
+      "sha256": "72bd5b8d29460add08642461218885a4c53fd24e24f5c8578c365cfba71beb5f"
+    },
+    "workbox-window.prod.es5-BBnX5xw4.js": {
+      "size": 5748,
+      "sha256": "cadd21be4a88598a4dec91a26a025df0a5790ff6baec54a884e401c3f5c95557"
+    }
+  },
+  "routes": {
+    "/zh/photo-organizer": {
+      "file": "zh/photo-organizer/index.html",
+      "size": 9916,
+      "sha256": "019d70ff30e2c6a9a2176c250a0a5b8193b7a42006df7e27917865ae13f12e90"
+    },
+    "/zh/photo-organizer/guide": {
+      "file": "zh/photo-organizer/guide/index.html",
+      "size": 20574,
+      "sha256": "6592630bd7747729d1ddae14cf5eb872970b88182de149dad2ea83aff3bc48b2"
+    },
+    "/zh": {
+      "file": "zh/index.html",
+      "size": 53763,
+      "sha256": "f31d85f261502253a7fb8c65650d540dbc77b68504a7c6a719c2214d5e13454d"
+    },
+    "/photo-organizer": {
+      "file": "photo-organizer/index.html",
+      "size": 10049,
+      "sha256": "2e6a38047ad58e0e25e33de619eb0bcef8d942d88b5ec4e33dda046f6eae3da7"
+    }
+  },
+  "statics": {
+    "photo-organizer/icon.svg": {
+      "size": 307,
+      "sha256": "6f6c45b3d8e7fd3627d3591da823f5b266c0cffb37484b755c2c1579c536cc96"
+    },
+    "photo-organizer/manifest.webmanifest": {
+      "size": 615,
+      "sha256": "84c5e7350868ddd53deef377085680931d64257de5ff3152e6fa5863bd1893b4"
+    },
+    "favicon.ico": {
+      "size": 72170,
+      "sha256": "9eaa10a9520105a0c401fb674e494ecb1b8a50f1d303d24174db94827f0a9337"
+    },
+    "manifest.webmanifest": {
+      "size": 688,
+      "sha256": "d68e400f1148ff7666d86c3e50f850ec369bff564227a1defb09e3b81b10d894"
+    }
+  }
+}

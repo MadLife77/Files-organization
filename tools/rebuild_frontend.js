@@ -1,20 +1,32 @@
 #!/usr/bin/env node
 /*
- * rebuild_frontend.js — 从 pudone.com 重建 frontend/（可复现、可校验）
+ * rebuild_frontend.js — 重建 frontend/（可复现、可校验、可离线）
  * ---------------------------------------------------------------------------
  * 为什么需要这个脚本：
  *   frontend/ 里除 bridge.js 与 index.html 的少量改动外，其余都是 pudone.com 的
  *   版权资源（HTML/CSS/JS/Worker/图标）。这些不随本仓库分发，因此 git clone 得到
- *   的是「骨架 + 本脚本」。脚本按记录抓取上游分片、校验字节数、打上本项目全部
- *   改动，最终产出与发布 exe 内嵌资源**字节级一致**的 frontend/。
+ *   的是「骨架 + 本脚本」。脚本负责把 frontend/ 重建出来。
+ *
+ * ## 三条路径（按优先级自动选择）
+ *
+ *   ① --cache / 自动：tools/upstream-cache/ 下有归档 → 完全离线还原，不碰网络。
+ *      这是「上游改版 / 断网 / 上游下线」时的保证路径。
+ *
+ *   ② 网络 + 严格比对：抓取上游，并逐文件比对 tools/upstream-pin.json 记录的
+ *      大小与 SHA-256。全部一致才继续；**任何不符立即中止并给出明确诊断**，
+ *      绝不拿未知版本的字节去打补丁（那会产出半套改动，比失败更糟）。
+ *
+ *   ③ --rebuilt-cache-only：连原始分片归档都没有，但有 rebuilt 归档 → 直接
+ *      还原打好的 frontend/，跳过补丁阶段。
  *
  * 用法：
- *   node tools/rebuild_frontend.js                 # 抓取上游 + 打补丁 + 打印校验指纹
- *   node tools/rebuild_frontend.js --skip-fetch    # 复用已存在的 frontend/，只重打补丁
+ *   node tools/rebuild_frontend.js              # 自动：缓存优先，否则联网
+ *   node tools/rebuild_frontend.js --offline    # 强制离线（无归档则失败）
+ *   node tools/rebuild_frontend.js --no-cache   # 强制联网抓取（忽略缓存）
+ *   node tools/rebuild_frontend.js --skip-fetch # 复用现有 frontend/，只重打补丁
  *
  * 前置：Node.js >= 18（内置 fetch）
- * 网络：仅 GET https://pudone.com 的公开静态资源
- * 退出码：0 成功且指纹匹配；1 失败（大小不符 / 补丁锚点失配 / 指纹不符）
+ * 退出码：0 成功且指纹匹配；1 失败（并打印可操作的诊断）
  *
  * 注意：补丁脚本在本进程内 require 执行（不 spawn 子进程），
  *      以免在禁止创建子进程的沙箱环境中失败。
@@ -23,33 +35,38 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { httpGet } = require('./http_get.js');
+const zlib = require('zlib');
+const { execFileSync } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const FRONTEND = path.join(ROOT, 'frontend');
 const ASSETS = path.join(FRONTEND, 'assets');
 const TOOLS = path.join(ROOT, 'tools');
-const BASE = 'https://pudone.com';
+const CACHE = path.join(TOOLS, 'upstream-cache');
+const PIN_FILE = path.join(TOOLS, 'upstream-pin.json');
 
-// 上游分片期望字节数。大小不符即中止——宁可失败，也不要拿错版本继续打补丁。
-const ASSET_FILES = {
-  'index-CfLTES7r.js': 1060406,
-  'index-Rt5cYZTs.js': 91947,
-  'index-C9H08oP3.css': 397563,
-  'index-Dd60Erq8.js': 18050,
-  'ToolPageWrapper-9hNFy47P.js': 9544,
-  'worker-7Giz_yFW.js': 1368,
-  'photo-organizer--ZTGf_K3.js': 5359,
-  'photo-organizer-Cm91nWet.js': 4527,
-  'photo-organizer-DQu-o4SD.js': 4977,
-  'photo-organizer-DfUVYpOH.js': 4539,
-  'photo-organizer-lLHd4Edy.js': 6124,
-  'ShareButton-JYL_rFCJ.js': 1205,
-  'client-DDO2n7Se.js': 4731,
-  'full.esm-DoFl4RTa.js': 75293,
-  'workbox-window.prod.es5-BBnX5xw4.js': 5748,
-};
+const RAW_ARCHIVE = path.join(CACHE, 'raw.tar.gz');
+const REBUILT_ARCHIVE = path.join(CACHE, 'rebuilt.tar.gz');
+
+/*
+ * 上游原始分片（未打补丁）的暂存目录，位于 frontend/ 之外。
+ * 不能放在 frontend/assets/ 里——Tauri 会把 frontend/ 整个目录嵌进 exe，
+ * 那些副本会白白让 exe 变大，且 .upstream 后缀会被当成待发布资源。
+ */
+const RAW_DIR = path.join(CACHE, 'raw');
+
+/*
+ * 完整上游快照（分片 + 静态 + 未注入 HTML），镜像 frontend/ 的目录结构。
+ * cache_frontend.js 直接拿它打包成 raw.tar.gz，供离线重建使用。
+ */
+const RAW_SNAPSHOT = path.join(CACHE, 'snapshot');
+
+const PIN = JSON.parse(fs.readFileSync(PIN_FILE, 'utf8'));
+const BASE = PIN.upstreamBase || 'https://pudone.com';
 
 // 补丁链（顺序敏感，与 BUILD.md 记录一致）
+const PHASE_A_ENTRY = 'patch_entry_final.js';
 const PHASE_B = [
   'patch_frontend.js',
   'patch_followup.js',
@@ -59,7 +76,7 @@ const PHASE_B = [
   'patch_round10a.js',
 ];
 
-// 打完全部补丁后两个主分片应有的 SHA-256
+// 打完全部补丁后三个主分片应有的 SHA-256
 const EXPECTED_SHA = {
   'index-CfLTES7r.js': 'd9eca17e4c91fc7c97c885d70779b125da30b700ffa3e98faa21aaa13347778e',
   'index-Rt5cYZTs.js': 'b2caa967fdd3f6f0514f90967f7c3b06c3057fbc9e3cfb27ae83b83ad5e37aed',
@@ -70,31 +87,331 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
            '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
 const log = (m) => console.log(m);
+const warn = (m) => console.warn(m);
+const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+const sha256File = (f) => sha256(fs.readFileSync(f));
 
-async function fetchBuf(url, tries = 4) {
-  for (let i = 1; i <= tries; i++) {
+const FLAGS = {
+  offline: process.argv.includes('--offline'),
+  noCache: process.argv.includes('--no-cache'),
+  skipFetch: process.argv.includes('--skip-fetch'),
+  rebuiltCacheOnly: process.argv.includes('--rebuilt-cache-only'),
+};
+
+// ---------------------------------------------------------------------------
+// 归档读取：支持 .tar.gz（系统 tar 生成）与 .tar（纯 Node 兜底）
+// ---------------------------------------------------------------------------
+
+/*
+ * 用系统 tar 解包到 dir。Windows 10+ 自带 C:\Windows\System32\tar.exe。
+ * 失败则返回 false，由调用方决定是否降级。
+ */
+function untarWithSystemTar(archive, dir) {
+  try {
+    execFileSync('tar', ['-xzf', archive, '-C', dir], { stdio: 'ignore' });
+    return true;
+  } catch {
     try {
-      const r = await fetch(url, {
-        redirect: 'follow',
-        headers: { 'user-agent': UA, accept: '*/*', 'accept-encoding': 'identity' },
-      });
-      if (r.status !== 200) throw new Error('HTTP ' + r.status);
-      return Buffer.from(await r.arrayBuffer());
-    } catch (e) {
-      if (i === tries) throw e;
-      log(`     重试 ${i}/${tries - 1}（${e.message}）`);
-      await new Promise((res) => setTimeout(res, 1200 * i));
+      execFileSync('tar', ['-xf', archive, '-C', dir], { stdio: 'ignore' });
+      return true;
+    } catch {
+      return false;
     }
   }
 }
 
-const sha256 = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+/* 纯 Node 解 .tar（未压缩），作为系统 tar 缺失时的兜底。 */
+function untarPureNode(buf, dir) {
+  let off = 0;
+  while (off + 512 <= buf.length) {
+    const hdr = buf.subarray(off, off + 512);
+    if (hdr.every((b) => b === 0)) break;
+    const name = hdr.subarray(0, 100).toString('utf8').replace(/\0.*$/, '');
+    const sizeStr = hdr.subarray(124, 136).toString('ascii').replace(/\0.*$/, '').trim();
+    const size = parseInt(sizeStr, 8) || 0;
+    off += 512;
+    if (!name) { off += Math.ceil(size / 512) * 512; continue; }
+    const data = buf.subarray(off, off + size);
+    const target = path.join(dir, name);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, data);
+    off += Math.ceil(size / 512) * 512;
+  }
+}
+
+function extractArchive(archive, dir) {
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  if (archive.endsWith('.tar.gz')) {
+    if (untarWithSystemTar(archive, dir)) return true;
+    // 系统 tar 不可用：自己 gunzip 后按 tar 解析
+    try {
+      const raw = zlib.gunzipSync(fs.readFileSync(archive));
+      untarPureNode(raw, dir);
+      return true;
+    } catch (e) {
+      throw new Error(`无法解包 ${path.basename(archive)}：${e.message}`);
+    }
+  }
+  untarPureNode(fs.readFileSync(archive), dir);
+  return true;
+}
+
+/* 归档存在与否（.tar.gz 可能是 .tar 兜底名） */
+function findArchive(base) {
+  for (const cand of [base, base.replace(/\.gz$/, '')]) {
+    if (fs.existsSync(cand)) return cand;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// 路径 ①/③：从归档还原
+// ---------------------------------------------------------------------------
 
 /*
- * 在本进程内执行一个补丁脚本：
- *   - 补丁脚本是「require 即执行」的 CLI 脚本，靠 process.argv 取目标文件；
- *   - 它们失败时会调用 process.exit(1)，这里临时接管 process.exit 以抛错代替退出，
- *     避免单个补丁失败直接杀死整个重建流程。
+ * 从 raw 归档还原**完整的上游快照**：分片 + 静态资源 + 未注入的原始 HTML。
+ * 归档镜像 frontend/ 的目录结构，因此还原后可直接走「HTML 注入 + 打补丁」。
+ * 返回 true 表示成功还原且全部与 pin 匹配。
+ */
+function restoreRawFromCache() {
+  const archive = findArchive(RAW_ARCHIVE);
+  if (!archive) return false;
+
+  const tmp = path.join(CACHE, '_extract_raw');
+  log(`   使用上游快照归档：${path.relative(ROOT, archive)}`);
+  extractArchive(archive, tmp);
+
+  let bad = [];
+
+  // 1) 分片 → frontend/assets，同时留一份到 RAW_DIR（frontend/ 之外，供打补丁回溯）
+  fs.mkdirSync(ASSETS, { recursive: true });
+  fs.mkdirSync(RAW_DIR, { recursive: true });
+  for (const [name, want] of Object.entries(PIN.assets)) {
+    const src = path.join(tmp, 'assets', name);
+    if (!fs.existsSync(src)) { bad.push(`assets/${name}: 归档中缺失`); continue; }
+    const buf = fs.readFileSync(src);
+    if (buf.length !== want.size || sha256(buf) !== want.sha256) {
+      bad.push(`assets/${name}: 校验不符（归档 ${buf.length}B ≠ pin ${want.size}B）`);
+      continue;
+    }
+    fs.writeFileSync(path.join(ASSETS, name), buf);
+    fs.writeFileSync(path.join(RAW_DIR, name), buf);
+  }
+
+  // 2) 静态资源
+  for (const [rel, want] of Object.entries(PIN.statics)) {
+    const src = path.join(tmp, rel);
+    if (!fs.existsSync(src)) { bad.push(`${rel}: 归档中缺失`); continue; }
+    const buf = fs.readFileSync(src);
+    if (buf.length !== want.size || sha256(buf) !== want.sha256) {
+      bad.push(`${rel}: 校验不符（归档 ${buf.length}B ≠ pin ${want.size}B）`);
+      continue;
+    }
+    const dst = path.join(FRONTEND, rel);
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.writeFileSync(dst, buf);
+  }
+
+  // 3) 未注入的原始 HTML（随后由 patchHtml 注入桌面化改动）
+  for (const [route, want] of Object.entries(PIN.routes)) {
+    const src = path.join(tmp, want.file);
+    if (!fs.existsSync(src)) { bad.push(`${want.file}: 归档中缺失`); continue; }
+    const buf = fs.readFileSync(src);
+    if (buf.length !== want.size || sha256(buf) !== want.sha256) {
+      bad.push(`${want.file}: 校验不符（归档 ${buf.length}B ≠ pin ${want.size}B）`);
+      continue;
+    }
+    const dst = path.join(FRONTEND, want.file);
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.writeFileSync(dst, buf);
+  }
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+
+  if (bad.length) {
+    bad.forEach((b) => warn('   ⚠ ' + b));
+    return false;
+  }
+  const total = Object.keys(PIN.assets).length + Object.keys(PIN.statics).length +
+                Object.keys(PIN.routes).length;
+  log(`   ✓ 上游快照 ${total} 个文件全部与 pin 匹配（分片+静态+HTML）`);
+  return true;
+}
+
+/*
+ * 从 rebuilt 归档直接还原打好的 frontend/（跳过补丁）。
+ */
+function restoreRebuiltFromCache() {
+  const archive = findArchive(REBUILT_ARCHIVE);
+  if (!archive) return false;
+
+  const tmp = path.join(CACHE, '_extract_rebuilt');
+  log(`   使用已构建归档：${path.relative(ROOT, archive)}`);
+  extractArchive(archive, tmp);
+
+  // 清掉现有 frontend（保留目录本身），再整体拷入
+  fs.rmSync(FRONTEND, { recursive: true, force: true });
+  fs.mkdirSync(FRONTEND, { recursive: true });
+  copyTree(tmp, FRONTEND);
+  fs.rmSync(tmp, { recursive: true, force: true });
+
+  installBridge();
+  log('   ✓ 已还原构建完成的 frontend/（跳过补丁阶段）');
+  return true;
+}
+
+function copyTree(src, dst) {
+  for (const e of fs.readdirSync(src, { withFileTypes: true })) {
+    const s = path.join(src, e.name);
+    const d = path.join(dst, e.name);
+    if (e.isDirectory()) { fs.mkdirSync(d, { recursive: true }); copyTree(s, d); }
+    else if (e.isFile()) fs.copyFileSync(s, d);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 路径 ②：联网抓取 + 严格比对
+// ---------------------------------------------------------------------------
+
+async function fetchBuf(url, tries = 4) {
+  // 用 node:https（优先 IPv4）而不是全局 fetch：
+  // undici 对本站点会 Connect Timeout，原生 https 能正常连通。见 tools/http_get.js
+  return httpGet(url, { tries, timeout: 60000, log });
+}
+
+/*
+ * 抓一个资源并按 pin 严格校验。返回 Buffer。
+ * 不符时抛出的错误带完整诊断（期望/实得的大小与哈希），便于定位上游漂移。
+ */
+async function fetchPinned(url, want, label) {
+  const buf = await fetchBuf(url);
+  const gotSha = sha256(buf);
+  if (buf.length !== want.size) {
+    throw new UpstreamDriftError(
+      label,
+      `大小不符：pin 记录 ${want.size} B，上游实得 ${buf.length} B`
+    );
+  }
+  if (gotSha !== want.sha256) {
+    throw new UpstreamDriftError(
+      label,
+      `SHA-256 不符：\n       pin  ${want.sha256}\n       上游 ${gotSha}`
+    );
+  }
+  return buf;
+}
+
+class UpstreamDriftError extends Error {
+  constructor(label, detail) {
+    super(`上游资源与 pin 不符 — ${label}\n       ${detail}`);
+    this.name = 'UpstreamDriftError';
+    this.label = label;
+  }
+}
+
+async function fetchAllFromNetwork() {
+  fs.mkdirSync(ASSETS, { recursive: true });
+
+  log('   抓取上游分片（逐个比对 pin）');
+  for (const [name, want] of Object.entries(PIN.assets)) {
+    process.stdout.write(`   ${name} … `);
+    const buf = await fetchPinned(`${BASE}/assets/${name}`, want, `assets/${name}`);
+    fs.writeFileSync(path.join(ASSETS, name), buf);
+    // 未打补丁的副本，以及快照里的同名文件（供离线归档）
+    fs.mkdirSync(RAW_DIR, { recursive: true });
+    fs.writeFileSync(path.join(RAW_DIR, name), buf);
+    const snapDst = path.join(RAW_SNAPSHOT, 'assets', name);
+    fs.mkdirSync(path.dirname(snapDst), { recursive: true });
+    fs.writeFileSync(snapDst, buf);
+    log(`${buf.length} B ✓`);
+  }
+
+  log('   抓取静态资源');
+  for (const [rel, want] of Object.entries(PIN.statics)) {
+    const dst = path.join(FRONTEND, rel);
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    process.stdout.write(`   ${rel} … `);
+    try {
+      const buf = await fetchPinned(`${BASE}/${rel}`, want, rel);
+      fs.writeFileSync(dst, buf);
+      // 原始快照也留一份，供 cache_frontend.js 打包
+      const rawDst = path.join(RAW_SNAPSHOT, rel);
+      fs.mkdirSync(path.dirname(rawDst), { recursive: true });
+      fs.writeFileSync(rawDst, buf);
+      log(`${buf.length} B ✓`);
+    } catch (e) {
+      // 静态资源缺失不致命（图标/manifest），但漂移要提示
+      warn(`跳过（${e.message.split('\n')[0]}）`);
+    }
+  }
+
+  log('   抓取页面 HTML');
+  for (const [route, want] of Object.entries(PIN.routes)) {
+    const dst = path.join(FRONTEND, want.file);
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    process.stdout.write(`   ${route} … `);
+    const buf = await fetchPinned(BASE + route, want, route);
+    fs.writeFileSync(dst, buf);
+    // 关键：保存**未注入**的原始 HTML，供离线归档使用
+    const rawDst = path.join(RAW_SNAPSHOT, want.file);
+    fs.mkdirSync(path.dirname(rawDst), { recursive: true });
+    fs.writeFileSync(rawDst, buf);
+    log(`${buf.length} B ✓`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// index.html 桌面化注入
+// ---------------------------------------------------------------------------
+
+const BOOT = `<!-- 桌面版路径归一化：若页面以 /zh/photo-organizer/index.html 形式被资源服务加载，
+         在应用脚本执行前把地址栏归一回 /zh/photo-organizer，使路由与网站一致 -->
+    <script>
+      (function () {
+        try {
+          var p = location.pathname;
+          if (/(^|\\/)index\\.html?$/.test(p)) {
+            history.replaceState(null, '', (p.replace(/index\\.html?$/, '') || '/') + location.search + location.hash);
+          }
+        } catch (e) { /* 忽略 */ }
+      })();
+    </script>
+    <!-- 桌面版桥接层：在任何应用脚本之前注入，把 File System Access API 替换为 Rust/Tauri IPC -->
+    <script src="/bridge.js"></script>`;
+
+function patchHtml() {
+  const htmls = Object.values(PIN.routes).map((r) => r.file);
+  for (const rel of htmls) {
+    const f = path.join(FRONTEND, rel);
+    if (!fs.existsSync(f)) continue;
+    let s = fs.readFileSync(f, 'utf8');
+    const before = s.length;
+
+    // 1. 去分析脚本（保证运行时零外部请求）
+    s = s.replace(/<script[^>]*googletagmanager[^>]*>[\s\S]*?<\/script>/gi, '');
+    s = s.replace(/<meta[^>]*google-adsense-account[^>]*>\s*/gi, '');
+    s = s.replace(/<script[^>]*adsbygoogle[^>]*src[^>]*>[\s\S]*?<\/script>/gi, '');
+
+    // 2. 注入引导脚本
+    if (!s.includes('/bridge.js')) {
+      const anchor = /<script[^>]*type="module"[^>]*src="\/assets\/[^"]+"/i;
+      if (anchor.test(s)) s = s.replace(anchor, (m) => BOOT.trim() + '\n    ' + m);
+      else s = s.replace(/<\/head>/i, BOOT + '\n  </head>');
+    }
+
+    fs.writeFileSync(f, s, 'utf8');
+    log(`   ${rel}（${before} → ${s.length} 字符）`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 补丁链
+// ---------------------------------------------------------------------------
+
+/*
+ * 在本进程内执行一个补丁脚本。
+ * 补丁脚本失败时调用 process.exit(1)，这里临时接管以抛错代替退出。
  */
 function runTool(script, args) {
   const file = path.join(TOOLS, script);
@@ -120,121 +437,10 @@ function runTool(script, args) {
   if (exitCode !== null && exitCode !== 0) throw new Error(`${script} 失败（exit ${exitCode}）`);
 }
 
-async function fetchAssets() {
-  fs.mkdirSync(ASSETS, { recursive: true });
-  for (const [name, expect] of Object.entries(ASSET_FILES)) {
-    process.stdout.write(`   ${name} … `);
-    const buf = await fetchBuf(`${BASE}/assets/${name}`);
-    if (buf.length !== expect) {
-      throw new Error(
-        `${name} 大小不符：期望 ${expect}，实得 ${buf.length}。` +
-        '上游可能已发布新版本——需重新核对补丁锚点并更新 ASSET_FILES / EXPECTED_SHA。'
-      );
-    }
-    fs.writeFileSync(path.join(ASSETS, name), buf);
-    log(`${buf.length} B ✓`);
-  }
-}
-
-async function fetchStatics() {
-  const files = [
-    'photo-organizer/icon.svg',
-    'photo-organizer/manifest.webmanifest',
-    'favicon.ico',
-    'manifest.webmanifest',
-  ];
-  for (const rel of files) {
-    const dst = path.join(FRONTEND, rel);
-    fs.mkdirSync(path.dirname(dst), { recursive: true });
-    process.stdout.write(`   ${rel} … `);
-    try {
-      const buf = await fetchBuf(`${BASE}/${rel}`);
-      fs.writeFileSync(dst, buf);
-      log(`${buf.length} B ✓`);
-    } catch (e) {
-      log(`跳过（${e.message}）`);
-    }
-  }
-}
-
-async function fetchHtml() {
-  const pages = [
-    ['/zh/photo-organizer', 'zh/photo-organizer/index.html'],
-    ['/zh/photo-organizer/guide', 'zh/photo-organizer/guide/index.html'],
-    ['/zh', 'zh/index.html'],
-    ['/photo-organizer', 'photo-organizer/index.html'],
-  ];
-  for (const [route, rel] of pages) {
-    const dst = path.join(FRONTEND, rel);
-    fs.mkdirSync(path.dirname(dst), { recursive: true });
-    process.stdout.write(`   ${route} … `);
-    const buf = await fetchBuf(BASE + route);
-    fs.writeFileSync(dst, buf);
-    log(`${buf.length} B ✓`);
-  }
-}
-
-/*
- * index.html 的两处桌面化改动（上游 HTML 抓到之后注入）：
- *   1. 删除 Google Analytics（googletagmanager 脚本 + google-adsense-account meta）
- *      —— 保证运行时不发起任何外部请求。
- *   2. 注入两个引导脚本：路径归一化 + <script src="/bridge.js">
- *      （必须在任何应用脚本之前执行）。
- */
-const BOOT = `<!-- 桌面版路径归一化：若页面以 /zh/photo-organizer/index.html 形式被资源服务加载，
-         在应用脚本执行前把地址栏归一回 /zh/photo-organizer，使路由与网站一致 -->
-    <script>
-      (function () {
-        try {
-          var p = location.pathname;
-          if (/(^|\\/)index\\.html?$/.test(p)) {
-            history.replaceState(null, '', (p.replace(/index\\.html?$/, '') || '/') + location.search + location.hash);
-          }
-        } catch (e) { /* 忽略 */ }
-      })();
-    </script>
-    <!-- 桌面版桥接层：在任何应用脚本之前注入，把 File System Access API 替换为 Rust/Tauri IPC -->
-    <script src="/bridge.js"></script>`;
-
-function patchHtml() {
-  const htmls = [
-    'zh/photo-organizer/index.html',
-    'zh/photo-organizer/guide/index.html',
-    'zh/index.html',
-    'photo-organizer/index.html',
-  ];
-  for (const rel of htmls) {
-    const f = path.join(FRONTEND, rel);
-    if (!fs.existsSync(f)) continue;
-    let s = fs.readFileSync(f, 'utf8');
-    const before = s.length;
-
-    s = s.replace(/<script[^>]*googletagmanager[^>]*>[\s\S]*?<\/script>/gi, '');
-    s = s.replace(/<meta[^>]*google-adsense-account[^>]*>\s*/gi, '');
-    s = s.replace(/<script[^>]*adsbygoogle[^>]*src[^>]*>[\s\S]*?<\/script>/gi, '');
-
-    if (!s.includes('/bridge.js')) {
-      const anchor = /<script[^>]*type="module"[^>]*src="\/assets\/[^"]+"/i;
-      if (anchor.test(s)) s = s.replace(anchor, (m) => BOOT.trim() + '\n    ' + m);
-      else s = s.replace(/<\/head>/i, BOOT + '\n  </head>');
-    }
-
-    fs.writeFileSync(f, s, 'utf8');
-    log(`   ${rel} 注入完成（${before} → ${s.length} 字符）`);
-  }
-}
-
-/*
- * bridge.js 是本项目的自有代码（桌面桥接层），随仓库提交在 src-desktop/。
- * 它运行位置必须在 frontend/ 根目录（index.html 以 /bridge.js 引用），
- * 所以重建时把它复制进去。
- */
 function installBridge() {
   const src = path.join(ROOT, 'src-desktop', 'bridge.js');
   const dst = path.join(FRONTEND, 'bridge.js');
-  if (!fs.existsSync(src)) {
-    throw new Error(`缺少自有代码 src-desktop/bridge.js —— 仓库不完整`);
-  }
+  if (!fs.existsSync(src)) throw new Error('缺少自有代码 src-desktop/bridge.js —— 仓库不完整');
   fs.copyFileSync(src, dst);
   log(`   bridge.js 已就位（${fs.statSync(dst).size} B，来自 src-desktop/）`);
 }
@@ -244,15 +450,18 @@ function applyPatches() {
   const tool = path.join(ASSETS, 'index-Rt5cYZTs.js');
   const wrapper = path.join(ASSETS, 'ToolPageWrapper-9hNFy47P.js');
 
-  // 保留上游原始副本，保证脚本可重复运行（每次都从原始状态重打）
+  // 每次都从原始状态重打：用 RAW_DIR 里的未打补丁副本覆盖回去
   for (const f of [entry, tool, wrapper]) {
-    const raw = f + '.upstream';
-    if (!fs.existsSync(raw)) fs.copyFileSync(f, raw);
-    else fs.copyFileSync(raw, f);
+    const raw = path.join(RAW_DIR, path.basename(f));
+    if (!fs.existsSync(raw)) throw new Error(
+      `缺少上游原始分片 ${path.basename(raw)}。请先跑（不要用 --skip-fetch）：\n` +
+      `  node tools/rebuild_frontend.js`
+    );
+    fs.copyFileSync(raw, f);
   }
 
   log('   阶段 A：入口早期补丁 + 手工改动 M1–M3 + 外壳 M5');
-  runTool('patch_entry_final.js', [entry]);
+  runTool(PHASE_A_ENTRY, [entry]);
   runTool('patch_manual.js', [entry, tool, wrapper]);
 
   log('   阶段 B：工具分片补丁（视频视图 / SAD 度量 / 系统应用双击 / 视图重组）');
@@ -262,11 +471,16 @@ function applyPatches() {
   runTool('patch_manual.js', [entry, tool, '--late']);
 }
 
+// ---------------------------------------------------------------------------
+// 校验
+// ---------------------------------------------------------------------------
+
 function verify() {
-  log('③ 校验产物指纹');
+  log('校验产物指纹');
   let ok = true;
   for (const [name, expect] of Object.entries(EXPECTED_SHA)) {
-    const got = sha256(path.join(ASSETS, name));
+    const f = path.join(ASSETS, name);
+    const got = sha256File(f);
     const match = got === expect;
     if (!match) ok = false;
     log(`   ${match ? '✓' : '✗'} ${name}`);
@@ -276,16 +490,129 @@ function verify() {
   return ok;
 }
 
-async function main() {
-  const skipFetch = process.argv.includes('--skip-fetch');
+// ---------------------------------------------------------------------------
+// 主流程
+// ---------------------------------------------------------------------------
 
-  if (skipFetch) {
-    log('① 跳过抓取，复用现有 frontend/');
+function printDriftHelp(err) {
+  console.error('');
+  console.error('════════════════════════════════════════════════════════════════');
+  console.error('  上游漂移：抓到的资源与 tools/upstream-pin.json 不一致');
+  console.error('════════════════════════════════════════════════════════════════');
+  console.error('');
+  console.error('  ' + err.message.split('\n').join('\n  '));
+  console.error('');
+  console.error('  这通常意味着 pudone! 发布了新版本的前端。本项目**不同步上游**，');
+  console.error('  因此三个选择：');
+  console.error('');
+  console.error('    (a) 用本地归档离线重建（推荐，且不受上游影响）：');
+  console.error('        node tools/rebuild_frontend.js --offline');
+  console.error('        （需要 tools/upstream-cache/raw.tar.gz，见 BUILD.md §2.3）');
+  console.error('');
+  console.error('    (b) 若你手上有之前验证通过的 frontend/：');
+  console.error('        node tools/cache_frontend.js --force   # 先归档');
+  console.error('        node tools/rebuild_frontend.js --offline');
+  console.error('');
+  console.error('    (c) 确实要跟进上游新版本：');
+  console.error('        node tools/pin_upstream.js --accept-new   # 更新 pin 并重算');
+  console.error('        然后按输出提示核对补丁锚点（node tools/verify_anchors.js）');
+  console.error('');
+}
+
+async function main() {
+  log('═══ 重建 frontend/ ═══');
+  log('');
+
+  const hasRawCache = !!findArchive(RAW_ARCHIVE);
+  const hasRebuiltCache = !!findArchive(REBUILT_ARCHIVE);
+  if (hasRawCache) log(`缓存：发现 ${path.relative(ROOT, findArchive(RAW_ARCHIVE))}`);
+  if (hasRebuiltCache) log(`缓存：发现 ${path.relative(ROOT, findArchive(REBUILT_ARCHIVE))}`);
+  if (!hasRawCache && !hasRebuiltCache) log('缓存：无（将依赖网络）');
+  log('');
+
+  // ---- 路径 ③：rebuilt 归档直接还原 ----
+  if (FLAGS.rebuiltCacheOnly) {
+    if (!hasRebuiltCache) {
+      console.error('✗ --rebuilt-cache-only 需要 tools/upstream-cache/rebuilt.tar.gz');
+      process.exit(1);
+    }
+    log('① 从 rebuilt 归档还原');
+    if (!restoreRebuiltFromCache()) { console.error('✗ 还原失败'); process.exit(1); }
+    log('');
+    const ok = verify();
+    process.exit(ok ? 0 : 1);
+  }
+
+  // ---- --skip-fetch：复用现有 frontend ----
+  if (FLAGS.skipFetch) {
+    log('① 复用现有 frontend/（只重打补丁）');
+    if (!fs.existsSync(ASSETS)) {
+      console.error('✗ 没有 frontend/assets，无法 --skip-fetch。去掉该参数重跑。');
+      process.exit(1);
+    }
   } else {
-    log('① 抓取上游前端资源（pudone.com）');
-    await fetchAssets();
-    await fetchStatics();
-    await fetchHtml();
+    // ---- 路径 ①：原始分片归档（离线） ----
+    let restored = false;
+    if (!FLAGS.noCache && !FLAGS.offline) {
+      if (hasRawCache) {
+        log('① 尝试从本地归档还原（离线路径）');
+        try {
+          restored = restoreRawFromCache();
+        } catch (e) {
+          warn('   归档还原失败：' + e.message);
+          restored = false;
+        }
+        if (!restored) warn('   归档不可用，改为联网抓取');
+      }
+    } else if (FLAGS.offline) {
+      log('① --offline：只用本地归档');
+      if (!hasRawCache) {
+        console.error('');
+        console.error('✗ --offline 需要 tools/upstream-cache/raw.tar.gz');
+        console.error('');
+        console.error('  该归档来自一次已校验通过的构建。生成方式：');
+        console.error('    node tools/rebuild_frontend.js        # 先联网重建一次');
+        console.error('    node tools/cache_frontend.js --force # 归档');
+        console.error('');
+        console.error('  详见 BUILD.md §2.3「上游漂移与离线构建」。');
+        process.exit(1);
+      }
+      try {
+        restored = restoreRawFromCache();
+      } catch (e) {
+        console.error('✗ 归档还原失败：' + e.message);
+        process.exit(1);
+      }
+      if (!restored) { console.error('✗ 归档内容与 pin 不符'); process.exit(1); }
+    }
+
+    // ---- 路径 ②：联网抓取 ----
+    if (!restored) {
+      log('① 从上游抓取（并与 pin 严格比对）');
+      try {
+        await fetchAllFromNetwork();
+      } catch (e) {
+        if (e.name === 'UpstreamDriftError') {
+          printDriftHelp(e);
+          process.exit(1);
+        }
+        // 网络不可达
+        console.error('');
+        console.error('✗ 无法访问上游：' + e.message);
+        console.error('');
+        if (hasRawCache) {
+          console.error('  本地有归档，改为离线重建：');
+          console.error('    node tools/rebuild_frontend.js --offline');
+        } else {
+          console.error('  且本地没有归档。你需要其中一样：');
+          console.error('    · 网络可达，或');
+          console.error('    · tools/upstream-cache/raw.tar.gz（见 BUILD.md §2.3）');
+        }
+        console.error('');
+        process.exit(1);
+      }
+    }
+
     log('');
     log('② 注入 index.html 桌面化改动');
     patchHtml();
@@ -301,11 +628,16 @@ async function main() {
 
   log('');
   if (ok) {
-    log('✓ 完成：frontend/ 已恢复到与发布产物字节级一致的状态。');
+    log('✓ 完成：frontend/ 已恢复到与 pin 一致的状态。');
     log('  接着执行：cd src-tauri && cargo build --release');
+    if (!hasRawCache) {
+      log('');
+      log('  提示：可归档本次已验证的分片，之后就能完全离线重建：');
+      log('    node tools/cache_frontend.js');
+    }
     process.exit(0);
   } else {
-    log('✗ 指纹不符：请检查上游版本或补丁链顺序（见 BUILD.md）。');
+    log('✗ 指纹不符：请检查补丁链顺序（见 BUILD.md §2.4）。');
     process.exit(1);
   }
 }

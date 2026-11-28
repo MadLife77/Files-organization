@@ -17,8 +17,16 @@
 > node tools/rebuild_frontend.js
 > ```
 >
-> 详见 **[BUILD.md §2](BUILD.md#2-重建-frontendcopyrighted)**。脚本会从上游抓取分片、
-> 校验字节数、打上本项目全部改动，并比对 SHA-256 指纹——产物与发布 exe 内嵌资源字节级一致。
+> 详见 **[BUILD.md §2](BUILD.md#2-重建-frontendcopyrighted)**。
+>
+> **本项目不跟随上游更新。** `tools/upstream-pin.json` 固定了经过验证的确切字节指纹；
+> 上游发布新版或断网时，用本地归档离线重建即可，**不受上游变动影响**：
+>
+> ```bash
+> node tools/rebuild_frontend.js --offline
+> ```
+>
+> 归档生成方式见 **[BUILD.md §2.3](BUILD.md#23-上游漂移与离线构建)**。
 
 ---
 
@@ -99,16 +107,20 @@ pudone-photo-organizer/
 │   ├── src/hookguard.rs         # 注入钩子 IPC 对象遮蔽
 │   ├── resources/ffmpeg.exe     # （不提交，自行放置）
 │   └── icons/
+├── src-desktop/bridge.js        # ★ 桌面桥接层（自有代码；构建时复制进 frontend/）
 ├── frontend/                    # （不提交，由 tools/rebuild_frontend.js 重建）
-│   ├── bridge.js                # ★ 桌面桥接层（自有代码，随仓库提交）
 │   └── ...                      # 站点版权资源
-├── tools/                       # 前端重建与补丁
-│   ├── rebuild_frontend.js      # ★ 抓取 + 打补丁 + 校验指纹
+├── tools/                       # 前端重建、钉版与补丁
+│   ├── rebuild_frontend.js      # ★ 重建入口：缓存 / 联网+pin / 已构建归档
+│   ├── upstream-pin.json        # ★ 固定的上游字节指纹（大小 + SHA-256）
+│   ├── cache_frontend.js        # 生成离线归档 upstream-cache/*.tar.gz
+│   ├── pin_upstream.js          # 检查/接受上游新版本
 │   ├── patch_manual.js          # 手工改动固化（M1–M5，幂等）
 │   ├── patch_entry_final.js     # 入口分片补丁
 │   ├── patch_frontend.js        # 视频四视图
 │   ├── patch_followup*.js       # 路径/缓存/SAD 度量
 │   ├── patch_round5/6/10a.js    # 系统应用打开 / 视图重组
+│   ├── upstream-cache/          # （不提交）离线重建归档，含版权资源
 │   └── verify_anchors.js        # 锚点校验（换上游版本时先跑）
 ├── devserver/                   # 无 Rust 环境下的前端验证
 │   ├── server.js                # 静态托管 + 同一套命令的 HTTP 实现
@@ -124,8 +136,8 @@ pudone-photo-organizer/
 
 ## 许可
 
-**本项目自有代码**（`src-tauri/`、`frontend/bridge.js`、`tools/`、`devserver/`）采用
-**[MIT](LICENSE)**。
+**本项目自有代码**（`src-tauri/`、`src-desktop/bridge.js`、`tools/`、`devserver/`）
+由 **MadLife77** 编写，采用 **[MIT](LICENSE)**。
 
 **不属于本项目、也不在本仓库分发的部分**：
 

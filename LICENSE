@@ -1,6 +1,6 @@
 MIT License
 
-Copyright (c) 2026 pudone-photo-organizer contributors
+Copyright (c) 2026 MadLife77
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -23,11 +23,12 @@ SOFTWARE.
 --------------------------------------------------------------------------------
 SCOPE OF THIS LICENSE
 
-This MIT license covers ONLY the original code of this project:
+This MIT license covers ONLY the original code of this project, authored by
+MadLife77:
 
   - src-tauri/           (Rust: Tauri commands, video analysis, hookguard)
-  - frontend/bridge.js   (desktop bridge layer)
-  - tools/               (frontend rebuild and patch scripts)
+  - src-desktop/         (frontend/bridge.js — desktop bridge layer)
+  - tools/               (frontend rebuild, pinning and patch scripts)
   - devserver/           (HTTP dev server and test-data generators)
   - BUILD.md, README.md, 使用说明.md, NOTICE
 

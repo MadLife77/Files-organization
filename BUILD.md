@@ -4,8 +4,11 @@
 `src-tauri/target-final/release/pudone-photo-organizer.exe`。
 
 > 前置说明：本仓库**不含 `frontend/`**。那是 pudone.com 的版权资源，不随开源仓库分发。
-> 构建的第 1 步就是用 `tools/rebuild_frontend.js` 从上游抓取并打上本项目改动。
+> 构建的第 1 步就是用 `tools/rebuild_frontend.js` 重建它。
 > 详见 [§2](#2-重建-frontendcopyrighted)。
+>
+> **本项目不跟随上游更新。** 上游改版或断网时，走
+> [§2.3 离线构建](#23-上游漂移与离线构建) 即可，不依赖上游实时状态。
 
 ---
 
@@ -13,6 +16,7 @@
 
 1. [环境依赖与版本](#1-环境依赖与版本)
 2. [重建 frontend/](#2-重建-frontendcopyrighted)
+   - [2.3 上游漂移与离线构建](#23-上游漂移与离线构建) ← **断网/上游改版时看这里**
 3. [内嵌 ffmpeg 的来源与放置](#3-内嵌-ffmpeg-的来源与放置)
 4. [构建 exe](#4-构建-exe)
 5. [产物校验](#5-产物校验)
@@ -62,13 +66,16 @@ sha2        = "0.10"   # 视频流式 SHA-256
 node tools/rebuild_frontend.js
 ```
 
-脚本会：
+脚本按以下**优先级**自动选择路径（详见 [§2.3](#23-上游漂移与离线构建)）：
 
-1. 从 `https://pudone.com` 抓取全部 15 个哈希命名的 JS/CSS 分片 + 4 个静态资源 + 4 个路由 HTML；
-2. **逐文件校验字节数**（大小不符立即中止，避免拿错上游版本继续打补丁）；
-3. 对 `index.html` 注入两处桌面化改动（去掉 Analytics、注入路径归一化 + `bridge.js`）；
-4. 按固定顺序打上全部补丁（见下）；
-5. 打印三个主分片的 SHA-256，并与 `EXPECTED_SHA` 比对。
+| 优先级 | 触发条件 | 行为 |
+| --- | --- | --- |
+| ① 本地归档 | `tools/upstream-cache/raw.tar.gz` 存在 | **完全离线**还原，不访问网络 |
+| ② 联网 + 严格比对 | 无归档，或显式 `--no-cache` | 抓取上游，逐文件比对 `tools/upstream-pin.json` |
+| ③ 已构建归档 | `--rebuilt-cache-only` | 直接还原打好的 `frontend/`，跳过补丁 |
+
+然后对 `index.html` 注入两处桌面化改动，按固定顺序打完全部补丁，
+最后打印三个主分片的 SHA-256 并与 `EXPECTED_SHA` 比对。
 
 产物落在 `frontend/`，与发布 exe 内嵌的资源**字节级一致**。
 
@@ -106,6 +113,125 @@ node tools/rebuild_frontend.js
 其最终效果已被 `patch_entry_final.js` + 本项目的 `bridge.js` 取代，**不再参与构建**，
 保留仅为追溯锚点与做 `verify_anchors.js` 校验。
 
+### 2.3 上游漂移与离线构建
+
+**本项目的定位：不跟随上游更新，优先保证「上游一旦改动，本地仍然可用」。**
+
+`tools/upstream-pin.json` 记录了一套**经过验证的确切字节**（15 个分片 + 4 个静态资源 +
+4 个路由 HTML，各含 `size` 与完整 `sha256`）。重建时任何不符都会被拒绝，而不是悄悄
+拿新版字节去打旧补丁——那会产出半套改动，比直接失败更危险。
+
+#### 三条路径
+
+**路径 ① — 本地归档（推荐，完全离线）**
+
+```bash
+node tools/rebuild_frontend.js --offline
+```
+
+从 `tools/upstream-cache/raw.tar.gz` 还原**完整上游快照**（15 个分片 + 4 个静态资源 +
+4 个未注入的原始 HTML），逐个比对 pin，然后注入 HTML 并打补丁。
+**不访问网络**，因此上游改版、限流、下线都不影响。
+
+归档怎么来：
+
+```bash
+# 在一次验证通过的联网构建之后执行（只需做一次）
+node tools/rebuild_frontend.js --no-cache   # 联网重建，并落盘原始快照
+node tools/cache_frontend.js --force        # 打包归档
+```
+
+产出两个文件（均**不提交**，见 [NOTICE §2.5](NOTICE)）：
+
+| 归档 | 内容 | 体积 |
+| --- | --- | --- |
+| `tools/upstream-cache/raw.tar.gz` | 完整上游快照：分片 + 静态 + **未注入**的原始 HTML | ≈ 480 KB |
+| `tools/upstream-cache/rebuilt.tar.gz` | 打完补丁 + 注入后的 frontend/（不含 bridge.js） | ≈ 1 MB |
+
+> 归档仍是 pudone.com 的版权资源，只是换了存放形式，`.gitignore` 已排除。
+> 若你的场景要求仓库完全不含版权资源，就不要生成它，走路径 ②。
+
+**路径 ② — 联网 + 严格比对（默认兜底）**
+
+```bash
+node tools/rebuild_frontend.js --no-cache
+```
+
+抓取上游，逐文件比对 pin 的 `size` 与 `sha256`。**全部一致才继续。**
+
+**路径 ③ — 直接还原已构建产物**
+
+```bash
+node tools/rebuild_frontend.js --rebuilt-cache-only
+```
+
+用 `rebuilt.tar.gz` 直接铺出 `frontend/`，跳过补丁阶段。适合只想要一个能构建的
+前端、不关心补丁过程的情况。
+
+#### 参数一览
+
+| 参数 | 行为 |
+| --- | --- |
+| （无） | 自动：有归档用归档，否则联网 |
+| `--offline` | 强制离线；无归档则报错并说明怎么生成 |
+| `--no-cache` | 强制联网抓取，忽略归档 |
+| `--skip-fetch` | 复用现有 `frontend/`，只重打补丁（需已有 `.upstream` 原始副本） |
+| `--rebuilt-cache-only` | 只从 `rebuilt.tar.gz` 还原 |
+
+#### 上游漂移时的明确报错
+
+分片大小或哈希与 pin 不符时，脚本**立即中止**并打印完整诊断，例如：
+
+```
+════════════════════════════════════════════════════════════════
+  上游漂移：抓到的资源与 tools/upstream-pin.json 不一致
+════════════════════════════════════════════════════════════════
+
+  上游资源与 pin 不符 — assets/index-Rt5cYZTs.js
+         SHA-256 不符：
+         pin  95e605becff8e3dd76ab244e506426a8f5e62d95b4c3fab1bd38f8e0e661faaf
+         上游 <实际哈希>
+
+  这通常意味着 pudone! 发布了新版本的前端。本项目**不同步上游**，
+  因此三个选择：
+
+    (a) 用本地归档离线重建（推荐，且不受上游影响）：
+        node tools/rebuild_frontend.js --offline
+    (b) 若你手上有之前验证通过的 frontend/：
+        node tools/cache_frontend.js --force
+        node tools/rebuild_frontend.js --offline
+    (c) 确实要跟进上游新版本：
+        node tools/pin_upstream.js --accept-new
+        然后按输出提示核对补丁锚点（node tools/verify_anchors.js）
+```
+
+**网络不可达**时同样给出可操作提示，而不是一堆堆栈：
+
+```
+✗ 无法访问上游：fetch failed
+
+  且本地没有归档。你需要其中一样：
+    · 网络可达，或
+    · tools/upstream-cache/raw.tar.gz（见 BUILD.md §2.3）
+```
+
+#### 确实要跟进上游新版本时
+
+```bash
+node tools/pin_upstream.js                # 只检查差异，不改文件
+node tools/pin_upstream.js --accept-new   # 接受上游当前字节
+```
+
+`--accept-new` 只更新**字节指纹**，不会让补丁自动适配。上游若改了代码结构，补丁锚点
+会失配，必须再：
+
+1. `node tools/rebuild_frontend.js --no-cache` — 用新字节重建；
+2. 若报锚点失配 → 更新对应 `patch_*.js` 的 `old`/`new`；
+3. 核对产物，把新的 SHA-256 写进 `rebuild_frontend.js` 的 `EXPECTED_SHA`；
+4. `node tools/cache_frontend.js --force` — 重新归档。
+
+> 本项目**不打算**长期跟上游。日常维护只需保证归档存在，构建就不受上游影响。
+
 ### 复原失败的降级表现
 
 `frontend/` 缺失时：
@@ -115,6 +241,7 @@ node tools/rebuild_frontend.js
 - **`devserver` 无法启动**——`server.js` 静态托管 `../frontend`。
 
 所以顺序必须是：先 `node tools/rebuild_frontend.js`，再 `cargo build`。
+只要手上有归档（或能联网），这一步总能完成；**不会出现「因为上游改了所以永远构建不出来」**。
 
 ---
 
@@ -230,11 +357,14 @@ rustflags = ["-C", "link-args=/STACK:536870912"]
 
 ### 上游原始分片（打补丁前，用于核对版本）
 
-| 文件 | 字节数 |
-| --- | --- |
-| `assets/index-CfLTES7r.js` | 1,060,406 |
-| `assets/index-Rt5cYZTs.js` | 91,947 |
-| `assets/ToolPageWrapper-9hNFy47P.js` | 9,544 |
+完整清单见 `tools/upstream-pin.json`（15 个分片 + 4 个静态 + 4 个路由，各含 size 与 sha256）。
+以下是三个主分片：
+
+| 文件 | 字节数 | SHA-256（前 16 位） |
+| --- | --- | --- |
+| `assets/index-CfLTES7r.js` | 1,060,406 | `edfd8bae1f7578a7` |
+| `assets/index-Rt5cYZTs.js` | 91,947 | `95e605becff8e3dd` |
+| `assets/ToolPageWrapper-9hNFy47P.js` | 9,544 | `80e25957f59948e9` |
 
 ### 最终 exe
 
