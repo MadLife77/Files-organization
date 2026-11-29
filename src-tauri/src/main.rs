@@ -206,7 +206,7 @@ fn move_file(src: String, dst_dir: String, name: String) -> Result<(), String> {
 /// removeEntry：文件或目录（recursive 时递归删除目录）。
 ///
 /// `to_trash = true` 时改为移入系统回收站（可还原），而不是永久删除。
-/// 前端统一传 true：删照片、清空「临时回收」都走回收站，误删可还原。
+/// 前端统一传 true：删照片直接进回收站，误删可还原。
 #[tauri::command]
 fn delete_entry(path: String, recursive: bool, to_trash: Option<bool>) -> Result<(), String> {
     if to_trash.unwrap_or(false) {

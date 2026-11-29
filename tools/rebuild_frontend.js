@@ -78,11 +78,14 @@ const PHASE_B = [
 
 // 打完全部补丁后三个主分片应有的 SHA-256
 // 注：index-Rt5cYZTs.js 因 patch_trash（目录改名）/ patch_timeline（时间轴含视频）/
-//     patch_remove_vsim（移除相似视频）而变化。
+//     patch_remove_vsim（移除相似视频）/ patch_remove_vblur（移除视频模糊）/
+//     patch_remove_backup（移除备份管理 + 详情缩略图 + 重复视频组入口）而变化。
+//     index-CfLTES7r.js 与 photo-organizer-DfUVYpOH.js 因同一条补丁改宣传文案而变化。
 const EXPECTED_SHA = {
-  'index-CfLTES7r.js': 'd9eca17e4c91fc7c97c885d70779b125da30b700ffa3e98faa21aaa13347778e',
-  'index-Rt5cYZTs.js': '1f066eeb8ddc72431d544f314c33b6886764f30ceafc635b8b555beccece2c1a',
+  'index-CfLTES7r.js': 'f9ab42f27b84154ebb773307512fb7f639fd79f7e1e333330417716ce2e8d069',
+  'index-Rt5cYZTs.js': '148f46a7dd71661e423454dd487302b946fc16b181bf624c22421f8c74a56b38',
   'ToolPageWrapper-9hNFy47P.js': '899a35d84136491add599f67e76fcc35376857d0d2a622e42c93eea36c3d5ebf',
+  'photo-organizer-DfUVYpOH.js': '24d8a976642c21263c28865588ae540e9845bdbe9181a20537b05f36375d4dd5',
 };
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
@@ -483,6 +486,9 @@ function applyPatches() {
 
   log('   阶段 G：移除「视频低质/模糊」功能');
   runTool('patch_remove_vblur.js', [tool]);
+
+  log('   阶段 H：移除「备份管理」+ 详情面板复用卡片缩略图 + 「重复视频组」入口');
+  runTool('patch_remove_backup.js', [tool, entry, path.join(ASSETS, 'photo-organizer-DfUVYpOH.js')]);
 }
 
 // ---------------------------------------------------------------------------

@@ -311,7 +311,8 @@
         path: full,
         recursive: !!(opts && opts.recursive),
         // 删除用户照片 → 进系统回收站（可还原）。
-        // 临时回收目录内部的清理仍走永久删除，由 Rust 侧按路径判定。
+        // 目录不会整体丢进回收站：Rust 侧会把里面的每个文件逐个送进去，
+        // 回收站里看到的是一张张照片，能单独还原。
         toTrash: true
       });
     }
@@ -506,6 +507,14 @@
     }
     window.__pudRegisterAbs = registerAbs;
 
+    // 供详情面板复用卡片那张缩略图：传相对或绝对路径，返回已缓存的 objectURL。
+    // 未加载完返回 null，加载完成后广播 'pud-thumb' 让面板重渲染。
+    window.__pudThumbUrl = function (p) {
+      if (!p) return null;
+      var abs = /^[a-zA-Z]:[\\/]/.test(p) ? p : ABS[p];
+      return abs ? (done[abs] || null) : null;
+    };
+
     // 找到卡片里的占位节点并换成 <img>
     function applyThumb(el, url) {
       if (!el || !el.isConnected) return;
@@ -544,7 +553,11 @@
       }).then(function (url) {
         queued--;
         delete inflight[path];
-        if (url) applyThumb(el, url);
+        if (url) {
+          applyThumb(el, url);
+          // 通知详情面板：它可能在缩略图到达前就已渲染
+          try { window.dispatchEvent(new Event('pud-thumb')); } catch (e) { /* 忽略 */ }
+        }
         return url;
       });
     }

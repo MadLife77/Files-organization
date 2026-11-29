@@ -75,7 +75,7 @@ node tools/rebuild_frontend.js
 | ③ 已构建归档 | `--rebuilt-cache-only` | 直接还原打好的 `frontend/`，跳过补丁 |
 
 然后对 `index.html` 注入两处桌面化改动，按固定顺序打完全部补丁，
-最后打印三个主分片的 SHA-256 并与 `EXPECTED_SHA` 比对。
+最后打印四个主分片的 SHA-256 并与 `EXPECTED_SHA` 比对。
 
 产物落在 `frontend/`，与发布 exe 内嵌的资源**字节级一致**。
 
@@ -108,16 +108,18 @@ node tools/rebuild_frontend.js
 | D | `patch_trash.js` | **备份目录改名「临时回收」**：`_pudone_backup` → `临时回收`（保留旧名别名，扫描同时跳过两个名字）、25 条界面文案同步 |
 | E | `patch_timeline.js` | **时间轴显示全部文件**：遍历 `O.concat(Vv)`、日期分组量词改 `po.nFiles`、标签计数 `O.length+Vv.length` |
 | F | `patch_remove_vsim.js` | **移除「相似视频」**：删 `GtVideo()`、视图键 `vsim`、5 语言 i18n、图标、视图分支、标签计数、`grayFrames` 透传 |
+| G | `patch_remove_vblur.js` | **移除「视频低质/模糊」**：删 `KbV()`、视图键 `vblur`、5 语言 i18n、图标、视图分支、标签计数；照片模糊（`blurThreshold` / `po.view.blur`）保持不动 |
+| H | `patch_remove_backup.js` | **移除「备份管理」+ 详情缩略图 + 重复视频组入口**：删备份抽屉/批次预览/IndexedDB `backups` 仓/恢复与清空逻辑/19 条 i18n；`eo()` 改为直接 `removeEntry`（bridge 传 `toTrash:true` → Rust `SHFileOperationW` 进回收站）；详情面板缩略图回退到 `window.__pudThumbUrl`；概览加「重复视频组」磁贴；同步入口分片与介绍页里「删除前自动备份」的宣传文案 |
 
 > **为什么分两阶段调用 `patch_manual.js`**：M4 修改的行由阶段 B 的 `patch_frontend.js`
 > 生成，必须等它执行完才存在。阶段 C 因此单独调用。
 >
-> **为什么阶段 D/E/F 必须在最后**：它们改的是 i18n 文案、目录名常量和视图结构，
+> **为什么阶段 D/E/F/G/H 必须在最后**：它们改的是 i18n 文案、目录名常量和视图结构，
 > 而阶段 B/C 会重新生成并改写这些位置；放在最前会被覆盖。
 >
-> **阶段 F 之后，`patch_frontend.js` / `patch_followup2.js` / `patch_manual.js` 里
-> 提到的 `GtVideo`、`grayFrames`、32×32 灰度 SAD 已全部被删除**。这些脚本本身
-> 不改，因为它们作用于「上游原始分片」，删除动作由阶段 F 统一收口。
+> **阶段 F/G/H 之后，`patch_frontend.js` / `patch_followup2.js` / `patch_manual.js` 里
+> 提到的 `GtVideo`、`grayFrames`、32×32 灰度 SAD、`KbV`、备份批次已全部被删除**。这些脚本
+> 本身不改，因为它们作用于「上游原始分片」，删除动作由阶段 F/G/H 统一收口。
 
 `patch_round7a/7b/7b2/8a/8b/8fix/10bc/10c/10e/fixheader/fixheader2` 是历史中间稿，
 其最终效果已被 `patch_entry_final.js` + 本项目的 `bridge.js` 取代，**不再参与构建**，
@@ -321,7 +323,7 @@ node tools/rebuild_frontend.js --offline
 # 无归档时（需要能访问 pudone.com；会自动探测系统代理，也可显式指定）：
 node tools/rebuild_frontend.js
 HTTPS_PROXY=http://127.0.0.1:7897 node tools/rebuild_frontend.js   # 显式走代理
-# 期望看到三个 ✓ 的 SHA-256 指纹
+# 期望看到四个 ✓ 的 SHA-256 指纹
 
 # ── 2. 放置 ffmpeg（视频功能需要；只要照片可跳过并用 --no-default-features）──
 # 下载 ffmpeg 9.0.2 essentials（见 §3），解压后取 ffmpeg.exe：

@@ -188,6 +188,8 @@ const commands = {
     fs.renameSync(src, path.join(dstDir, name));
     return { ok: true };
   },
+  // 浏览器调试用的镜像：Node 没有回收站 API，这里就是永久删除。
+  // 桌面版走 Rust 的 SHFileOperationW，文件会进系统回收站。
   delete_entry({ path: p, recursive }) {
     if (recursive) fs.rmSync(p, { recursive: true, force: true });
     else fs.rmSync(p, { force: true });
