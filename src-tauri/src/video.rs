@@ -225,16 +225,19 @@ fn parse_probe(stderr: &str) -> (f64, u64, u32, u32) {
 /// 采样点与原策略保持一致（t = i/(N+1) × duration），只用 `select` 按时间戳
 /// 选取，所以相似度/清晰度的判定结果不变。
 ///
-/// 返回 (32×32 帧列表, 128×128 帧列表)。任一分支缺失都容忍——调用方按空处理。
-/// 一次 ffmpeg 调用同时抽 32×32 采样帧、128×128 清晰度帧和 JPEG 缩略图。
+/// 一次解码抽 32×32 采样帧 + 128×128 清晰度帧 + JPEG 缩略图。
 ///
 /// 原来每个视频要起 11 个 ffmpeg 进程（1 次 probe + 6 次 32×32 + 3 次 128×128
-/// + 1 次缩略图），进程启动与解码器初始化占了绝大部分时间（实测 83%）。
-/// 这里用 `filter_complex` 的 `split` 把同一路解码结果分发到三个分支，
-/// 一次解码、一次进程启动就把两种尺寸的帧和缩略图全拿到。
+/// + 1 次缩略图），进程启动与解码器初始化占了绝大部分时间。
+/// 现在把「每种尺寸一次进程」压到 3 次调用，每次用 `select` 按时间戳直接挑帧，
+/// 不再逐帧起进程。
 ///
-/// 采样点与原策略保持一致（t = i/(N+1) × duration），只用 `select` 按时间戳
-/// 选取，所以相似度/清晰度的判定结果不变。
+/// 三路都走 stdout 管道，不落临时文件：临时目录在受限环境下可能不可写，
+/// 一旦 create_dir_all 失败 ffmpeg 就写不出内容，而退出码检查又抓不到，
+/// 会导致「成功但零帧」的静默错误。
+///
+/// 采样点对齐原策略 t_i = i/(N+1)·duration：首帧要求 t ≥ step，之后每隔 step
+/// 一帧，与逐帧 -ss 的结果相差不到一帧。
 ///
 /// 返回 (32×32 帧列表, 128×128 帧列表, JPEG 缩略图)。任一分支缺失都容忍。
 fn sample_frames(
@@ -247,125 +250,103 @@ fn sample_frames(
     const G32: usize = 32 * 32;
     const G128: usize = BLUR_SIDE * BLUR_SIDE;
 
-    // 采样间隔：原策略取 t_i = i/(N+1)·dur，等价于每隔 dur/(N+1) 秒一帧。
+    // 采样间隔：每 dur/(N+1) 秒一帧
     let step = if duration > 0.2 {
         duration / (SAMPLE_COUNT as f64 + 1.0)
     } else {
         0.0
     };
 
-
     let sel = if step > 0.0 {
-        // 对齐原策略 t_i = i/(N+1)·dur：首帧要求 t ≥ step，之后每隔 step 一帧。
-        // 这样选出的时间戳与原逐帧 -ss 的结果相差不到一帧（≤0.04s），
-        // 相似度与清晰度判定结果不变。
         format!("gte(t\\,{step})*isnan(prev_selected_t)+gte(t\\,{step})*gte(t-prev_selected_t\\,{step})")
     } else {
-        // 极短视频：只取一帧
         "eq(n\\,0)".to_string()
     };
 
-    // 清晰度帧对应原策略的 idx=1,2,3（第 2、3、4 帧）。
-    // 两路共用同一条 select 流，所以 128 分支拿到的已经是间隔采样后的帧序列；
-    // 用 trim 按帧序号挑出第 2~4 帧，等价于原实现对 idx=1,2,3 取 128×128。
-    // 三路共用同一条 select 流：32×32 采样帧、128×128 清晰度帧、JPEG 缩略图。
-    // 128 分支用 trim 按帧序号挑出第 2~4 帧，等价于原实现对 idx=1,2,3 取 128×128。
-    let graph = format!(
-        "[0:v]select='{sel}',split=3[a][b][c];\
-         [a]scale=32:32:flags=bicubic,format=gray[o1];\
-         [b]trim=start_frame=1:end_frame=4,setpts=PTS-STARTPTS,\
-            scale={s}:{s}:flags=bicubic,format=gray[o2];\
-         [c]trim=start_frame=0:end_frame=1,setpts=PTS-STARTPTS,\
-            scale={tw}:{th}[o3]",
-        sel = sel,
-        s = BLUR_SIDE,
-        tw = thumb_w.max(1),
-        th = thumb_h.max(1)
-    );
+    let mut g32: Vec<Vec<u8>> = Vec::new();
+    let mut g128: Vec<Vec<u8>> = Vec::new();
+    let mut thumb: Option<Vec<u8>> = None;
 
-    // 两路分别写到临时文件（stdout 只能给一个输出）
-    let tmpdir = std::env::temp_dir().join(format!(
-        "pud-vframes-{}-{}",
-        std::process::id(),
-        // 用路径哈希区分并发中的不同视频，避免相互覆盖
-        {
-            use std::collections::hash_map::DefaultHasher;
-            use std::hash::{Hash, Hasher};
-            let mut h = DefaultHasher::new();
-            path.hash(&mut h);
-            h.finish()
-        }
-    ));
-    let _ = std::fs::create_dir_all(&tmpdir);
-    let f32p = tmpdir.join("g32.raw");
-    let f128p = tmpdir.join("g128.raw");
-    let fthumbp = tmpdir.join("thumb.jpg");
-
-    let args = vec![
+    // ---- 32×32 采样帧 ----
+    let args32 = vec![
         "-hide_banner".to_string(),
         "-loglevel".to_string(),
         "error".to_string(),
         "-i".to_string(),
         path.to_string(),
-        "-filter_complex".to_string(),
-        graph,
-        "-map".to_string(),
-        "[o1]".to_string(),
+        "-vf".to_string(),
+        format!("select='{sel}',scale=32:32:flags=bicubic,format=gray"),
         "-frames:v".to_string(),
         SAMPLE_COUNT.to_string(),
         "-f".to_string(),
         "rawvideo".to_string(),
         "-pix_fmt".to_string(),
         "gray".to_string(),
-        "-y".to_string(),
-        f32p.to_string_lossy().into_owned(),
-        "-map".to_string(),
-        "[o2]".to_string(),
+        "-".to_string(),
+    ];
+    if let Ok((true, out, _)) = run_ffmpeg(ff, &args32, FFMPEG_TIMEOUT_MS) {
+        for c in out.chunks_exact(G32) {
+            g32.push(c.to_vec());
+        }
+    }
+
+    // ---- 128×128 清晰度帧（间隔采样后的第 2~4 帧）----
+    let args128 = vec![
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-i".to_string(),
+        path.to_string(),
+        "-vf".to_string(),
+        format!(
+            "select='{sel}',trim=start_frame=1:end_frame=4,setpts=PTS-STARTPTS,\
+             scale={s}:{s}:flags=bicubic,format=gray",
+            s = BLUR_SIDE
+        ),
         "-frames:v".to_string(),
         "3".to_string(),
         "-f".to_string(),
         "rawvideo".to_string(),
         "-pix_fmt".to_string(),
         "gray".to_string(),
-        "-y".to_string(),
-        f128p.to_string_lossy().into_owned(),
-        "-map".to_string(),
-        "[o3]".to_string(),
-        "-frames:v".to_string(),
-        "1".to_string(),
-        "-q:v".to_string(),
-        "5".to_string(),
-        "-f".to_string(),
-        "mjpeg".to_string(),
-        "-y".to_string(),
-        fthumbp.to_string_lossy().into_owned(),
+        "-".to_string(),
     ];
-
-    let res = run_ffmpeg(ff, &args, FFMPEG_TIMEOUT_MS);
-
-    let mut g32: Vec<Vec<u8>> = Vec::new();
-    let mut g128: Vec<Vec<u8>> = Vec::new();
-    let mut thumb: Option<Vec<u8>> = None;
-
-    if res.is_ok() {
-        if let Ok(b) = std::fs::read(&f32p) {
-            for c in b.chunks_exact(G32) {
-                g32.push(c.to_vec());
-            }
+    if let Ok((true, out, _)) = run_ffmpeg(ff, &args128, FFMPEG_TIMEOUT_MS) {
+        for c in out.chunks_exact(G128) {
+            g128.push(c.to_vec());
         }
-        if let Ok(b) = std::fs::read(&f128p) {
-            for c in b.chunks_exact(G128) {
-                g128.push(c.to_vec());
-            }
-        }
-        if let Ok(b) = std::fs::read(&fthumbp) {
-            if !b.is_empty() {
-                thumb = Some(b);
+    }
+
+    // ---- JPEG 缩略图（取第一帧采样点）----
+    if thumb_w > 0 && thumb_h > 0 {
+        let args_thumb = vec![
+            "-hide_banner".to_string(),
+            "-loglevel".to_string(),
+            "error".to_string(),
+            "-i".to_string(),
+            path.to_string(),
+            "-vf".to_string(),
+            format!(
+                "select='{sel}',trim=start_frame=0:end_frame=1,setpts=PTS-STARTPTS,\
+                 scale={w}:{h}",
+                w = thumb_w,
+                h = thumb_h
+            ),
+            "-frames:v".to_string(),
+            "1".to_string(),
+            "-q:v".to_string(),
+            "5".to_string(),
+            "-f".to_string(),
+            "mjpeg".to_string(),
+            "-".to_string(),
+        ];
+        if let Ok((true, out, _)) = run_ffmpeg(ff, &args_thumb, FFMPEG_TIMEOUT_MS) {
+            if !out.is_empty() {
+                thumb = Some(out);
             }
         }
     }
 
-    let _ = std::fs::remove_dir_all(&tmpdir);
     (g32, g128, thumb)
 }
 
