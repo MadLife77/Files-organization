@@ -18,6 +18,9 @@ src-tauri/target-*/
 **/target/release/
 **/target/debug/
 
+# 成品 exe（约 110 MB，供本地交付 / 上传 GitHub Release；不进源码仓库）
+dist/
+
 # 内嵌 ffmpeg（约 100 MB 二进制，自行下载放置，见 BUILD.md）
 src-tauri/resources/ffmpeg.exe
 src-tauri/resources/ffmpeg
