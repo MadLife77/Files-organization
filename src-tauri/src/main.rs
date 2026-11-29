@@ -547,11 +547,16 @@ mod tests {
         assert!(d.join("backup").join("renamed.bin").is_file());
         assert!(!dst.is_file());
 
-        // 删除：单文件与递归目录
-        delete_entry(d.join("backup").join("renamed.bin").to_string_lossy().into_owned(), false).unwrap();
+        // 删除：单文件与递归目录（测试走永久删除，不进回收站）
+        delete_entry(
+            d.join("backup").join("renamed.bin").to_string_lossy().into_owned(),
+            false,
+            Some(false),
+        )
+        .unwrap();
         ensure_dir(d.join("x").join("y").to_string_lossy().into_owned()).unwrap();
         fs::write(d.join("x").join("y").join("z").to_string_lossy().into_owned(), b"z").unwrap();
-        delete_entry(d.join("x").to_string_lossy().into_owned(), true).unwrap();
+        delete_entry(d.join("x").to_string_lossy().into_owned(), true, Some(false)).unwrap();
         assert!(!d.join("x").exists());
 
         let _ = fs::remove_dir_all(&d);

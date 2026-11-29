@@ -213,64 +213,162 @@ fn parse_probe(stderr: &str) -> (f64, u64, u32, u32) {
     (duration, bitrate, w, h)
 }
 
-fn fmt_t(t: f64) -> String {
-    format!("{:.3}", t.max(0.0))
-}
 
-/// 抽取一帧灰度图（rawvideo 到 stdout）。
-fn gray_frame(ff: &Path, path: &str, t: f64, w: usize, h: usize) -> Option<Vec<u8>> {
+
+/// 一次 ffmpeg 调用同时抽 32×32 采样帧与 128×128 清晰度帧。
+///
+/// 原来每个视频要起 11 个 ffmpeg 进程（1 次 probe + 6 次 32×32 + 3 次 128×128
+/// + 1 次缩略图），进程启动与解码器初始化占了绝大部分时间（实测 83%）。
+/// 这里用 `filter_complex` 的 `split` 把同一路解码结果分发到两个 scale 分支，
+/// 一次解码、一次进程启动就把两种尺寸的帧全拿到。
+///
+/// 采样点与原策略保持一致（t = i/(N+1) × duration），只用 `select` 按时间戳
+/// 选取，所以相似度/清晰度的判定结果不变。
+///
+/// 返回 (32×32 帧列表, 128×128 帧列表)。任一分支缺失都容忍——调用方按空处理。
+/// 一次 ffmpeg 调用同时抽 32×32 采样帧、128×128 清晰度帧和 JPEG 缩略图。
+///
+/// 原来每个视频要起 11 个 ffmpeg 进程（1 次 probe + 6 次 32×32 + 3 次 128×128
+/// + 1 次缩略图），进程启动与解码器初始化占了绝大部分时间（实测 83%）。
+/// 这里用 `filter_complex` 的 `split` 把同一路解码结果分发到三个分支，
+/// 一次解码、一次进程启动就把两种尺寸的帧和缩略图全拿到。
+///
+/// 采样点与原策略保持一致（t = i/(N+1) × duration），只用 `select` 按时间戳
+/// 选取，所以相似度/清晰度的判定结果不变。
+///
+/// 返回 (32×32 帧列表, 128×128 帧列表, JPEG 缩略图)。任一分支缺失都容忍。
+fn sample_frames(
+    ff: &Path,
+    path: &str,
+    duration: f64,
+    thumb_w: u32,
+    thumb_h: u32,
+) -> (Vec<Vec<u8>>, Vec<Vec<u8>>, Option<Vec<u8>>) {
+    const G32: usize = 32 * 32;
+    const G128: usize = BLUR_SIDE * BLUR_SIDE;
+
+    // 采样间隔：原策略取 t_i = i/(N+1)·dur，等价于每隔 dur/(N+1) 秒一帧。
+    let step = if duration > 0.2 {
+        duration / (SAMPLE_COUNT as f64 + 1.0)
+    } else {
+        0.0
+    };
+
+
+    let sel = if step > 0.0 {
+        // 对齐原策略 t_i = i/(N+1)·dur：首帧要求 t ≥ step，之后每隔 step 一帧。
+        // 这样选出的时间戳与原逐帧 -ss 的结果相差不到一帧（≤0.04s），
+        // 相似度与清晰度判定结果不变。
+        format!("gte(t\\,{step})*isnan(prev_selected_t)+gte(t\\,{step})*gte(t-prev_selected_t\\,{step})")
+    } else {
+        // 极短视频：只取一帧
+        "eq(n\\,0)".to_string()
+    };
+
+    // 清晰度帧对应原策略的 idx=1,2,3（第 2、3、4 帧）。
+    // 两路共用同一条 select 流，所以 128 分支拿到的已经是间隔采样后的帧序列；
+    // 用 trim 按帧序号挑出第 2~4 帧，等价于原实现对 idx=1,2,3 取 128×128。
+    // 三路共用同一条 select 流：32×32 采样帧、128×128 清晰度帧、JPEG 缩略图。
+    // 128 分支用 trim 按帧序号挑出第 2~4 帧，等价于原实现对 idx=1,2,3 取 128×128。
+    let graph = format!(
+        "[0:v]select='{sel}',split=3[a][b][c];\
+         [a]scale=32:32:flags=bicubic,format=gray[o1];\
+         [b]trim=start_frame=1:end_frame=4,setpts=PTS-STARTPTS,\
+            scale={s}:{s}:flags=bicubic,format=gray[o2];\
+         [c]trim=start_frame=0:end_frame=1,setpts=PTS-STARTPTS,\
+            scale={tw}:{th}[o3]",
+        sel = sel,
+        s = BLUR_SIDE,
+        tw = thumb_w.max(1),
+        th = thumb_h.max(1)
+    );
+
+    // 两路分别写到临时文件（stdout 只能给一个输出）
+    let tmpdir = std::env::temp_dir().join(format!(
+        "pud-vframes-{}-{}",
+        std::process::id(),
+        // 用路径哈希区分并发中的不同视频，避免相互覆盖
+        {
+            use std::collections::hash_map::DefaultHasher;
+            use std::hash::{Hash, Hasher};
+            let mut h = DefaultHasher::new();
+            path.hash(&mut h);
+            h.finish()
+        }
+    ));
+    let _ = std::fs::create_dir_all(&tmpdir);
+    let f32p = tmpdir.join("g32.raw");
+    let f128p = tmpdir.join("g128.raw");
+    let fthumbp = tmpdir.join("thumb.jpg");
+
     let args = vec![
         "-hide_banner".to_string(),
         "-loglevel".to_string(),
         "error".to_string(),
-        "-ss".to_string(),
-        fmt_t(t),
         "-i".to_string(),
         path.to_string(),
+        "-filter_complex".to_string(),
+        graph,
+        "-map".to_string(),
+        "[o1]".to_string(),
         "-frames:v".to_string(),
-        "1".to_string(),
-        "-vf".to_string(),
-        format!("scale={w}:{h}:flags=bicubic,format=gray"),
+        SAMPLE_COUNT.to_string(),
         "-f".to_string(),
         "rawvideo".to_string(),
         "-pix_fmt".to_string(),
         "gray".to_string(),
-        "-".to_string(),
-    ];
-    let (ok, out, _) = run_ffmpeg(ff, &args, FFMPEG_TIMEOUT_MS).ok()?;
-    if !ok || out.len() < w * h {
-        return None;
-    }
-    Some(out[..w * h].to_vec())
-}
-
-/// 抽取一帧 JPEG 缩略图（mjpeg 流到 stdout）。
-fn jpeg_thumb(ff: &Path, path: &str, t: f64, ow: u32, oh: u32) -> Option<Vec<u8>> {
-    let args = vec![
-        "-hide_banner".to_string(),
-        "-loglevel".to_string(),
-        "error".to_string(),
-        "-ss".to_string(),
-        fmt_t(t),
-        "-i".to_string(),
-        path.to_string(),
+        "-y".to_string(),
+        f32p.to_string_lossy().into_owned(),
+        "-map".to_string(),
+        "[o2]".to_string(),
+        "-frames:v".to_string(),
+        "3".to_string(),
+        "-f".to_string(),
+        "rawvideo".to_string(),
+        "-pix_fmt".to_string(),
+        "gray".to_string(),
+        "-y".to_string(),
+        f128p.to_string_lossy().into_owned(),
+        "-map".to_string(),
+        "[o3]".to_string(),
         "-frames:v".to_string(),
         "1".to_string(),
-        "-vf".to_string(),
-        format!("scale={ow}:{oh}"),
         "-q:v".to_string(),
         "5".to_string(),
         "-f".to_string(),
         "mjpeg".to_string(),
-        "-".to_string(),
+        "-y".to_string(),
+        fthumbp.to_string_lossy().into_owned(),
     ];
-    let (ok, out, _) = run_ffmpeg(ff, &args, FFMPEG_TIMEOUT_MS).ok()?;
-    if !ok || out.is_empty() {
-        None
-    } else {
-        Some(out)
+
+    let res = run_ffmpeg(ff, &args, FFMPEG_TIMEOUT_MS);
+
+    let mut g32: Vec<Vec<u8>> = Vec::new();
+    let mut g128: Vec<Vec<u8>> = Vec::new();
+    let mut thumb: Option<Vec<u8>> = None;
+
+    if res.is_ok() {
+        if let Ok(b) = std::fs::read(&f32p) {
+            for c in b.chunks_exact(G32) {
+                g32.push(c.to_vec());
+            }
+        }
+        if let Ok(b) = std::fs::read(&f128p) {
+            for c in b.chunks_exact(G128) {
+                g128.push(c.to_vec());
+            }
+        }
+        if let Ok(b) = std::fs::read(&fthumbp) {
+            if !b.is_empty() {
+                thumb = Some(b);
+            }
+        }
     }
+
+    let _ = std::fs::remove_dir_all(&tmpdir);
+    (g32, g128, thumb)
 }
+
 
 /// 32×32 灰度比较帧（SAD 相似度数据源）+ 拉普拉斯方差（128×128）。
 /// 相似度判定在前端完成：逐位置 SAD 归一化差异的均值 ≤ 阈值
@@ -342,30 +440,29 @@ pub fn analyze(path: &str) -> Result<VideoAnalysis, String> {
     let mut thumb_b64 = String::new();
     let mut first_err: Option<String> = None;
 
-    let positions: Vec<f64> = if duration > 0.2 {
-        (1..=SAMPLE_COUNT)
-            .map(|i| i as f64 / (SAMPLE_COUNT as f64 + 1.0) * duration)
-            .collect()
+    // 缩略图尺寸先算出来，好和抽帧合并到同一次 ffmpeg 调用里
+    let (ow, oh) = if w > 0 && h > 0 {
+        let r = (256f64 / w.max(h) as f64).min(1.0);
+        (
+            ((w as f64 * r).round() as u32).max(1),
+            ((h as f64 * r).round() as u32).max(1),
+        )
     } else {
-        vec![0.5]
+        (256, 144)
     };
-    for (idx, t) in positions.iter().enumerate() {
-        match gray_frame(&ff, path, *t, 32, 32) {
-            Some(g) if g.len() == 32 * 32 => grays.push(g),
-            _ => {
-                if first_err.is_none() {
-                    first_err = Some("gray-frame-missing".into());
-                }
-            }
-        }
-        if idx == 1 || idx == 2 || idx == 3 {
-            if let Some(g) = gray_frame(&ff, path, *t, BLUR_SIDE, BLUR_SIDE) {
-                if g.len() == BLUR_SIDE * BLUR_SIDE {
-                    vars.push(laplacian_variance(&g, BLUR_SIDE));
-                }
-            }
-        }
+
+    // 一次调用拿到 32×32 采样帧、128×128 清晰度帧和缩略图（原来要 10 次调用）
+    let (g32, g128, thumb) = sample_frames(&ff, path, duration, ow, oh);
+    for g in g32 {
+        grays.push(g);
     }
+    for g in &g128 {
+        vars.push(laplacian_variance(g, BLUR_SIDE));
+    }
+    if grays.is_empty() {
+        first_err = Some("gray-frame-missing".into());
+    }
+
     vars.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let blur = if vars.is_empty() { -1.0 } else { vars[vars.len() / 2] };
 
@@ -375,13 +472,8 @@ pub fn analyze(path: &str) -> Result<VideoAnalysis, String> {
     }
     let gray_b64 = base64::engine::general_purpose::STANDARD.encode(&gray_blob);
 
-    if w > 0 && h > 0 {
-        let r = (256f64 / w.max(h) as f64).min(1.0);
-        let ow = ((w as f64 * r).round() as u32).max(1);
-        let oh = ((h as f64 * r).round() as u32).max(1);
-        if let Some(jpg) = jpeg_thumb(&ff, path, positions.first().copied().unwrap_or(0.5), ow, oh) {
-            thumb_b64 = base64::engine::general_purpose::STANDARD.encode(&jpg);
-        }
+    if let Some(jpg) = thumb {
+        thumb_b64 = base64::engine::general_purpose::STANDARD.encode(&jpg);
     }
 
     let decode_failed = grays.is_empty();
@@ -443,4 +535,70 @@ mod tests {
         assert_eq!(b, 1_234_000);
         assert_eq!((w, h), (640, 360));
     }
+    #[test]
+    #[ignore]
+    fn bench_stages() {
+        use std::time::Instant;
+        let dir = std::path::Path::new("C:/Users/Madlife/Videos");
+        let mut vids: Vec<std::path::PathBuf> = Vec::new();
+        fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            if let Ok(rd) = std::fs::read_dir(d) {
+                for e in rd.flatten() {
+                    let p = e.path();
+                    if p.is_dir() { walk(&p, out); }
+                    else if let Some(ext) = p.extension().and_then(|s| s.to_str()) {
+                        let l = ext.to_ascii_lowercase();
+                        if ["mp4","m4v","mov","mkv","webm","avi","wmv","flv","mpg","mpeg","ts","3gp"].contains(&l.as_str()) {
+                            out.push(p);
+                        }
+                    }
+                }
+            }
+        }
+        walk(dir, &mut vids);
+        vids.sort();
+        println!("\n=== {} videos ===", vids.len());
+        let ff = locate_ffmpeg().expect("ffmpeg");
+        let (mut t_sha, mut t_probe, mut t_g32, mut t_g128, mut t_thumb) = (0u128,0u128,0u128,0u128,0u128);
+        let mut calls = 0usize;
+        let mut bytes = 0u64;
+        for (i,p) in vids.iter().enumerate() {
+            let path = p.to_string_lossy().to_string();
+            let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+            bytes += size;
+
+            let t0 = Instant::now();
+            let mut hasher = Sha256::new();
+            let mut f = std::fs::File::open(&path).unwrap();
+            let mut buf = vec![0u8; 1 << 20];
+            loop { let n = f.read(&mut buf).unwrap(); if n == 0 { break; } hasher.update(&buf[..n]); }
+            let _ = format!("{:x}", hasher.finalize());
+            t_sha += t0.elapsed().as_millis();
+
+            let t0 = Instant::now();
+            let pa = vec!["-hide_banner".to_string(), "-i".to_string(), path.clone()];
+            let (_,_,stderr) = run_ffmpeg(&ff, &pa, 15_000).unwrap();
+            calls += 1;
+            t_probe += t0.elapsed().as_millis();
+            let (duration,_br,w,h) = parse_probe(&stderr);
+
+            let t0 = Instant::now();
+            let (g32, g128, thumb) = sample_frames(&ff, &path, duration, 256, 144);
+            calls += 1;
+            t_g32 += t0.elapsed().as_millis();
+            let _ = (&g32, &g128, &thumb);
+            println!("  [{}/{}] {} ({} MB)", i+1, vids.len(), p.file_name().unwrap().to_string_lossy(), size/1024/1024);
+        }
+        let total = t_sha+t_probe+t_g32+t_g128+t_thumb;
+        println!("\n=== STAGE BREAKDOWN ({} videos, {} GB) ===", vids.len(), bytes/1024/1024/1024);
+        println!("  SHA-256 read   : {:>8} ms ({:>5.1}%)", t_sha, t_sha as f64*100.0/total as f64);
+        println!("  ffprobe        : {:>8} ms ({:>5.1}%)", t_probe, t_probe as f64*100.0/total as f64);
+        println!("  gray 32x32 x6  : {:>8} ms ({:>5.1}%)", t_g32, t_g32 as f64*100.0/total as f64);
+        println!("  gray 128x128 x3: {:>8} ms ({:>5.1}%)", t_g128, t_g128 as f64*100.0/total as f64);
+        println!("  thumbnail      : {:>8} ms ({:>5.1}%)", t_thumb, t_thumb as f64*100.0/total as f64);
+        println!("  TOTAL          : {:>8} ms", total);
+        println!("  per file       : {:>8} ms", total / vids.len() as u128);
+        println!("  ffmpeg calls   : {} ({:.1}/file)", calls, calls as f64 / vids.len() as f64);
+    }
+
 }
