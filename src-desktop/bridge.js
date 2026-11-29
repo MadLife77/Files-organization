@@ -424,13 +424,16 @@
     }
   };
 
-  // ---------------- 视频分析（Rust ffmpeg 抽帧管线） ----------------
+  // ---------------- 视频分析（Rust 侧 SHA-256 + probe） ----------------
   // 视频 goTo 站点 Worker 的 createImageBitmap 无法解码视频字节，
-  // 由 Rust 侧 analyze_video 完成：SHA-256 + 采样帧 dHash + 清晰度中位数 + 缩略图。
+  // 由 Rust 侧 analyze_video 完成：SHA-256 + 容器元数据。
+  // 缩略图不在扫描阶段生成，见下方 thumb()。
   window.__pudVideo = {
     analyze: function (path) {
       return call('analyze_video', { path: path }).then(function (r) {
         if (!r) throw new Error('analyze_video: empty result');
+        // 登记绝对路径，供按需缩略图反查（data-pid 是相对路径）
+        try { if (window.__pudRegisterAbs) window.__pudRegisterAbs(path); } catch (e) {}
         var out = {
           sha: r.sha,
           width: r.width || 0,
@@ -441,22 +444,156 @@
           decodeFailed: !!r.decode_failed,
           error: r.error || null
         };
-        if (r.thumb_b64) {
-          var bin = atob(r.thumb_b64);
-          var u8 = new Uint8Array(bin.length);
-          for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-          out.thumb = new Blob([u8], { type: 'image/jpeg' });
-        }
         if (out.error === 'no-ffmpeg' && !window.__pudNoFfWarned) {
           window.__pudNoFfWarned = true;
           try {
-            alert('视频分析需要 ffmpeg.exe 与主程序放在同一目录（照片功能不受影响）。\n\n当前视频仅列出条目与元数据，无法生成缩略图/相似度/清晰度。\n可从 gyan.dev 或 BtbN/FFmpeg-Builds 下载便携版 ffmpeg.exe。');
+            alert('视频分析需要 ffmpeg.exe 与主程序放在同一目录（照片功能不受影响）。\n\n当前视频仅列出条目与元数据，无法生成缩略图。\n可从 gyan.dev 或 BtbN/FFmpeg-Builds 下载便携版 ffmpeg.exe。');
           } catch (e) { /* 忽略 */ }
         }
         return out;
       });
+    },
+    // 按需取缩略图：Rust 侧带磁盘缓存（键=路径+体积+修改时间），
+    // 重复请求同一文件时不再调用 ffmpeg。
+    thumb: function (path) {
+      return call('video_thumb', { path: path }).then(function (bytes) {
+        if (!bytes || !bytes.length) throw new Error('video_thumb: empty');
+        var u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+        return new Blob([u8], { type: 'image/jpeg' });
+      });
     }
   };
+
+  // ---------------- 视频缩略图按需加载 ----------------
+  /*
+   * 扫描阶段不再生成缩略图（Rust 侧 analyze 只做 SHA-256 + probe）。
+   * 没有缩略图时，卡片渲染的是一个占位 <span>（不是 <img>），所以这里
+   * 直接监听带 data-pid 的卡片元素本身。
+   *
+   * 好处：
+   *   - 只解码视口内的条目（虚拟滚动下通常 10~20 个），而不是全部
+   *   - Rust 侧有磁盘缓存，二次打开同一文件夹接近零成本
+   *   - 完全不改站点前端代码，全部逻辑集中在 bridge
+   */
+  (function () {
+    var VIDEO_RE = /\.(mp4|m4v|mov|mkv|webm|avi|wmv|flv|mpg|mpeg|ts|3gp)$/i;
+    var done = Object.create(null);      // 绝对路径 -> objectURL
+    var inflight = Object.create(null);  // 绝对路径 -> Promise
+    var queued = 0;
+    var MAX_CONCURRENT = 3;              // 与扫描的 4 路并发错开，避免抢 CPU
+
+    // data-pid 存的是「相对扫描根目录」的路径，要拼成绝对路径才能交给 Rust。
+    // 扫描阶段 __pudVideo.analyze 收到的是绝对路径，用它建立 相对->绝对 映射，
+    // 比依赖 showDirectoryPicker 更可靠（「最近打开的文件夹」不走 picker）。
+    var ABS = Object.create(null);   // 相对路径 -> 绝对路径
+
+    function cardPath(el) {
+      var p = el && el.getAttribute ? el.getAttribute('data-pid') : null;
+      if (!p || !VIDEO_RE.test(p)) return null;
+      if (/^[a-zA-Z]:[\\/]/.test(p)) return p;      // 已是绝对路径
+      return ABS[p] || null;                         // 用扫描时记录的映射
+    }
+
+    // 供 analyze 调用：把绝对路径按后缀登记，卡片渲染时即可反查
+    function registerAbs(absPath) {
+      if (!absPath) return;
+      var norm = absPath.replace(/\\/g, '/');
+      // 逐级后缀都登记，覆盖 data-pid 可能的相对层级
+      var parts = norm.split('/');
+      for (var i = 1; i < parts.length; i++) {
+        ABS[parts.slice(i).join('/')] = absPath;
+      }
+    }
+    window.__pudRegisterAbs = registerAbs;
+
+    // 找到卡片里的占位节点并换成 <img>
+    function applyThumb(el, url) {
+      if (!el || !el.isConnected) return;
+      var holder = el.querySelector('.relative');
+      if (!holder) return;
+      var old = holder.querySelector('img[data-pudthumb]');
+      if (old) { old.src = url; return; }
+      var ph = holder.querySelector('span');
+      var img = document.createElement('img');
+      img.src = url;
+      img.alt = '';
+      img.draggable = false;
+      img.setAttribute('data-pudthumb', '1');
+      img.className = 'w-full h-full object-cover';
+      if (ph) holder.replaceChild(img, ph);
+      else holder.appendChild(img);
+    }
+
+    function request(path, el) {
+      if (done[path]) { applyThumb(el, done[path]); return; }
+      if (inflight[path]) {
+        inflight[path].then(function (u) { if (u) applyThumb(el, u); });
+        return;
+      }
+      if (queued >= MAX_CONCURRENT) {
+        setTimeout(function () { request(path, el); }, 150);
+        return;
+      }
+      queued++;
+      inflight[path] = window.__pudVideo.thumb(path).then(function (blob) {
+        var url = URL.createObjectURL(blob);
+        done[path] = url;
+        return url;
+      }).catch(function () {
+        return null;
+      }).then(function (url) {
+        queued--;
+        delete inflight[path];
+        if (url) applyThumb(el, url);
+        return url;
+      });
+    }
+
+    var io = null;
+    function ensureObserver() {
+      if (io || typeof IntersectionObserver !== 'function') return io;
+      io = new IntersectionObserver(function (entries) {
+        for (var i = 0; i < entries.length; i++) {
+          var e = entries[i];
+          if (!e.isIntersecting) continue;
+          var el = e.target;
+          io.unobserve(el);
+          el.__pudObs = 0;
+          var p = cardPath(el);
+          if (p) request(p, el);
+        }
+      }, { rootMargin: '200px' });
+      return io;
+    }
+
+    function scan() {
+      var ob = ensureObserver();
+      if (!ob) return;
+      var cards = document.querySelectorAll('[data-pid]');
+      for (var i = 0; i < cards.length; i++) {
+        var el = cards[i];
+        if (el.__pudObs) continue;
+        var p = cardPath(el);
+        if (!p) continue;              // 照片交给原有逻辑
+        if (done[p]) { applyThumb(el, done[p]); continue; }
+        el.__pudObs = 1;
+        ob.observe(el);
+      }
+    }
+
+    function boot() {
+      scan();
+      if (typeof MutationObserver === 'function') {
+        var mo = new MutationObserver(function () { scan(); });
+        mo.observe(document.body, { childList: true, subtree: true });
+      }
+    }
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', boot);
+    } else {
+      boot();
+    }
+  })();
 
   // ---------------- 路由守卫：只允许照片整理页面（其余页面一律删除） ----------------
   (function () {

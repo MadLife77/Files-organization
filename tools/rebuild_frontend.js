@@ -81,7 +81,7 @@ const PHASE_B = [
 //     patch_remove_vsim（移除相似视频）而变化。
 const EXPECTED_SHA = {
   'index-CfLTES7r.js': 'd9eca17e4c91fc7c97c885d70779b125da30b700ffa3e98faa21aaa13347778e',
-  'index-Rt5cYZTs.js': 'ca45cbd0b8d1a48031b1f1e7c4b301472de58c56b563c0fae4a37c9397b4fa0d',
+  'index-Rt5cYZTs.js': '1f066eeb8ddc72431d544f314c33b6886764f30ceafc635b8b555beccece2c1a',
   'ToolPageWrapper-9hNFy47P.js': '899a35d84136491add599f67e76fcc35376857d0d2a622e42c93eea36c3d5ebf',
 };
 
@@ -480,6 +480,9 @@ function applyPatches() {
 
   log('   阶段 F：移除「相似视频」功能（视图/i18n/判定算法/采样帧透传）');
   runTool('patch_remove_vsim.js', [tool]);
+
+  log('   阶段 G：移除「视频低质/模糊」功能');
+  runTool('patch_remove_vblur.js', [tool]);
 }
 
 // ---------------------------------------------------------------------------

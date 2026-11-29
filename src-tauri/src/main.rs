@@ -376,11 +376,18 @@ fn ensure_dir(path: String) -> Result<(), String> {
     std::fs::create_dir_all(&path).map_err(|e| e.to_string())
 }
 
-/// 视频分析（四视图数据源）：SHA-256 + 采样帧 SAD 灰度 + 清晰度中位数 + 缩略图。
-/// 必须是 async：同步命令在主线程执行，ffmpeg 抽帧（每视频数秒）会冻结窗口。
+/// 视频分析：SHA-256 + probe 元数据（不解码视频流）。
+/// 必须是 async：同步命令在主线程执行会冻结窗口。
 #[tauri::command]
 async fn analyze_video(path: String) -> Result<video::VideoAnalysis, String> {
     video::analyze(&path)
+}
+
+/// 视频缩略图：按需生成，带磁盘缓存（键为 路径+体积+修改时间）。
+/// 只在 UI 需要显示某个视频时调用，扫描阶段不触发。
+#[tauri::command]
+async fn video_thumb(path: String) -> Result<Vec<u8>, String> {
+    video::video_thumb(path).await
 }
 
 /// 用系统默认应用打开文件（与资源管理器双击一致）。
@@ -460,6 +467,7 @@ fn main() {
             delete_entry,
             ensure_dir,
             analyze_video,
+            video_thumb,
             open_with_default
         ])
         .run(tauri::generate_context!())
