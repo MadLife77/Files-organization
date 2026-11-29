@@ -271,10 +271,15 @@
       var entries = await call('list_dir', { path: this.__poPath });
       for (var i = 0; i < entries.length; i++) {
         var e = entries[i];
+        var full = joinPath(this.__poPath, e.name);
         if (e.kind === 'directory') {
-          yield new PUDDirHandle(joinPath(this.__poPath, e.name), e.name);
+          yield new PUDDirHandle(full, e.name);
         } else {
-          yield new PUDFileHandle(joinPath(this.__poPath, e.name), e.name, e.size, e.mtime);
+          // 扫描遍历目录时就把 视频 的 相对->绝对 映射建起来。
+          // 缓存命中的扫描不会调用 analyze，这里是不依赖分析的唯一登记点。
+          // （registerAbs 定义在下方缩略图 IIFE 里，通过 window 暴露；非视频自动忽略）
+          if (window.__pudRegisterAbs) window.__pudRegisterAbs(full);
+          yield new PUDFileHandle(full, e.name, e.size, e.mtime);
         }
       }
     },
@@ -484,34 +489,54 @@
     var MAX_CONCURRENT = 3;              // 与扫描的 4 路并发错开，避免抢 CPU
 
     // data-pid 存的是「相对扫描根目录」的路径，要拼成绝对路径才能交给 Rust。
-    // 扫描阶段 __pudVideo.analyze 收到的是绝对路径，用它建立 相对->绝对 映射，
-    // 比依赖 showDirectoryPicker 更可靠（「最近打开的文件夹」不走 picker）。
-    var ABS = Object.create(null);   // 相对路径 -> 绝对路径
+    // 登记发生在两处：
+    //   ① PUDDirHandle.values() —— 每次扫描遍历目录都会走，缓存命中时也有
+    //   ② __pudVideo.analyze() —— 真正做分析时（覆盖 webkitdirectory 兜底路径）
+    // 只靠 ② 不够：缓存命中时 To() 直接回调结果并 return，根本不调 analyze，
+    // 映射表会空着，卡片与详情面板就都拿不到缩略图。
+    var ABS = Object.create(null);        // 相对路径 -> 绝对路径
+    var AMBIG = Object.create(null);      // 该相对路径对应多个不同绝对路径
 
-    function cardPath(el) {
-      var p = el && el.getAttribute ? el.getAttribute('data-pid') : null;
-      if (!p || !VIDEO_RE.test(p)) return null;
-      if (/^[a-zA-Z]:[\\/]/.test(p)) return p;      // 已是绝对路径
-      return ABS[p] || null;                         // 用扫描时记录的映射
-    }
-
-    // 供 analyze 调用：把绝对路径按后缀登记，卡片渲染时即可反查
+    // 供扫描与分析调用：把绝对路径按各级后缀登记，卡片渲染时即可反查。
+    // 只登记视频：照片走站点自己的 blob 缩略图，不需要这张表，
+    // 上万张照片全登记会白占内存。
     function registerAbs(absPath) {
-      if (!absPath) return;
+      if (!absPath || !VIDEO_RE.test(absPath)) return;
       var norm = absPath.replace(/\\/g, '/');
       // 逐级后缀都登记，覆盖 data-pid 可能的相对层级
       var parts = norm.split('/');
       for (var i = 1; i < parts.length; i++) {
-        ABS[parts.slice(i).join('/')] = absPath;
+        var key = parts.slice(i).join('/');
+        var prev = ABS[key];
+        if (prev === undefined) {
+          if (!AMBIG[key]) ABS[key] = absPath;
+        } else if (prev !== absPath) {
+          // 不同目录下有同名文件：宁可不显示，也绝不显示错的那张
+          AMBIG[key] = true;
+          delete ABS[key];
+        }
       }
     }
     window.__pudRegisterAbs = registerAbs;
 
+    // 相对路径 -> 绝对路径。歧义的判为无法解析（退回占位图，不串图）。
+    function resolvePath(p) {
+      if (!p) return null;
+      if (/^[a-zA-Z]:[\\/]/.test(p)) return p;      // 已是绝对路径
+      if (AMBIG[p]) return null;
+      return ABS[p] || null;
+    }
+
+    function cardPath(el) {
+      var p = el && el.getAttribute ? el.getAttribute('data-pid') : null;
+      if (!p || !VIDEO_RE.test(p)) return null;
+      return resolvePath(p);
+    }
+
     // 供详情面板复用卡片那张缩略图：传相对或绝对路径，返回已缓存的 objectURL。
     // 未加载完返回 null，加载完成后广播 'pud-thumb' 让面板重渲染。
     window.__pudThumbUrl = function (p) {
-      if (!p) return null;
-      var abs = /^[a-zA-Z]:[\\/]/.test(p) ? p : ABS[p];
+      var abs = resolvePath(p);
       return abs ? (done[abs] || null) : null;
     };
 
