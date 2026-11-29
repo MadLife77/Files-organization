@@ -40,9 +40,6 @@ pub struct VideoAnalysis {
     pub height: u32,
     pub duration: f64,
     pub bitrate: u64,
-    /// 所有采样点的 32×32 灰度帧（顺序拼接，每帧 1024 字节），base64。
-    /// 前端用逐帧 SAD 归一化差异均值判定相似。
-    pub gray_b64: String,
     pub blur: f64,
     pub thumb_b64: String,
     pub decode_failed: bool,
@@ -246,8 +243,7 @@ fn sample_frames(
     duration: f64,
     thumb_w: u32,
     thumb_h: u32,
-) -> (Vec<Vec<u8>>, Vec<Vec<u8>>, Option<Vec<u8>>) {
-    const G32: usize = 32 * 32;
+) -> (Vec<Vec<u8>>, Option<Vec<u8>>) {
     const G128: usize = BLUR_SIDE * BLUR_SIDE;
 
     // 采样间隔：每 dur/(N+1) 秒一帧
@@ -263,32 +259,8 @@ fn sample_frames(
         "eq(n\\,0)".to_string()
     };
 
-    let mut g32: Vec<Vec<u8>> = Vec::new();
     let mut g128: Vec<Vec<u8>> = Vec::new();
     let mut thumb: Option<Vec<u8>> = None;
-
-    // ---- 32×32 采样帧 ----
-    let args32 = vec![
-        "-hide_banner".to_string(),
-        "-loglevel".to_string(),
-        "error".to_string(),
-        "-i".to_string(),
-        path.to_string(),
-        "-vf".to_string(),
-        format!("select='{sel}',scale=32:32:flags=bicubic,format=gray"),
-        "-frames:v".to_string(),
-        SAMPLE_COUNT.to_string(),
-        "-f".to_string(),
-        "rawvideo".to_string(),
-        "-pix_fmt".to_string(),
-        "gray".to_string(),
-        "-".to_string(),
-    ];
-    if let Ok((true, out, _)) = run_ffmpeg(ff, &args32, FFMPEG_TIMEOUT_MS) {
-        for c in out.chunks_exact(G32) {
-            g32.push(c.to_vec());
-        }
-    }
 
     // ---- 128×128 清晰度帧（间隔采样后的第 2~4 帧）----
     let args128 = vec![
@@ -347,7 +319,7 @@ fn sample_frames(
         }
     }
 
-    (g32, g128, thumb)
+    (g128, thumb)
 }
 
 
@@ -403,7 +375,6 @@ pub fn analyze(path: &str) -> Result<VideoAnalysis, String> {
             height: 0,
             duration: 0.0,
             bitrate: 0,
-            gray_b64: String::new(),
             blur: -1.0,
             thumb_b64: String::new(),
             decode_failed: true,
@@ -416,7 +387,6 @@ pub fn analyze(path: &str) -> Result<VideoAnalysis, String> {
     let (_, _, stderr) = run_ffmpeg(&ff, &probe_args, 15_000).map_err(|e| e)?;
     let (duration, bitrate, w, h) = parse_probe(&stderr);
 
-    let mut grays: Vec<Vec<u8>> = Vec::new();
     let mut vars = Vec::new();
     let mut thumb_b64 = String::new();
     let mut first_err: Option<String> = None;
@@ -432,39 +402,29 @@ pub fn analyze(path: &str) -> Result<VideoAnalysis, String> {
         (256, 144)
     };
 
-    // 一次调用拿到 32×32 采样帧、128×128 清晰度帧和缩略图（原来要 10 次调用）
-    let (g32, g128, thumb) = sample_frames(&ff, path, duration, ow, oh);
-    for g in g32 {
-        grays.push(g);
-    }
+    // 一次调用拿到 128×128 清晰度帧和缩略图
+    let (g128, thumb) = sample_frames(&ff, path, duration, ow, oh);
     for g in &g128 {
         vars.push(laplacian_variance(g, BLUR_SIDE));
     }
-    if grays.is_empty() {
-        first_err = Some("gray-frame-missing".into());
+    if vars.is_empty() {
+        first_err = Some("blur-frame-missing".into());
     }
 
     vars.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let blur = if vars.is_empty() { -1.0 } else { vars[vars.len() / 2] };
 
-    let mut gray_blob = Vec::with_capacity(grays.len() * 32 * 32);
-    for g in &grays {
-        gray_blob.extend_from_slice(g);
-    }
-    let gray_b64 = base64::engine::general_purpose::STANDARD.encode(&gray_blob);
-
     if let Some(jpg) = thumb {
         thumb_b64 = base64::engine::general_purpose::STANDARD.encode(&jpg);
     }
 
-    let decode_failed = grays.is_empty();
+    let decode_failed = vars.is_empty();
     Ok(VideoAnalysis {
         sha,
         width: w,
         height: h,
         duration,
         bitrate,
-        gray_b64,
         blur,
         thumb_b64,
         decode_failed,
@@ -540,7 +500,7 @@ mod tests {
         vids.sort();
         println!("\n=== {} videos ===", vids.len());
         let ff = locate_ffmpeg().expect("ffmpeg");
-        let (mut t_sha, mut t_probe, mut t_g32, mut t_g128, mut t_thumb) = (0u128,0u128,0u128,0u128,0u128);
+        let (mut t_sha, mut t_probe, mut t_g128) = (0u128, 0u128, 0u128);
         let mut calls = 0usize;
         let mut bytes = 0u64;
         for (i,p) in vids.iter().enumerate() {
@@ -564,19 +524,17 @@ mod tests {
             let (duration,_br,w,h) = parse_probe(&stderr);
 
             let t0 = Instant::now();
-            let (g32, g128, thumb) = sample_frames(&ff, &path, duration, 256, 144);
+            let (g128, thumb) = sample_frames(&ff, &path, duration, 256, 144);
             calls += 1;
-            t_g32 += t0.elapsed().as_millis();
-            let _ = (&g32, &g128, &thumb);
+            t_g128 += t0.elapsed().as_millis();
+            let _ = (&g128, &thumb);
             println!("  [{}/{}] {} ({} MB)", i+1, vids.len(), p.file_name().unwrap().to_string_lossy(), size/1024/1024);
         }
-        let total = t_sha+t_probe+t_g32+t_g128+t_thumb;
+        let total = t_sha+t_probe+t_g128;
         println!("\n=== STAGE BREAKDOWN ({} videos, {} GB) ===", vids.len(), bytes/1024/1024/1024);
         println!("  SHA-256 read   : {:>8} ms ({:>5.1}%)", t_sha, t_sha as f64*100.0/total as f64);
         println!("  ffprobe        : {:>8} ms ({:>5.1}%)", t_probe, t_probe as f64*100.0/total as f64);
-        println!("  gray 32x32 x6  : {:>8} ms ({:>5.1}%)", t_g32, t_g32 as f64*100.0/total as f64);
-        println!("  gray 128x128 x3: {:>8} ms ({:>5.1}%)", t_g128, t_g128 as f64*100.0/total as f64);
-        println!("  thumbnail      : {:>8} ms ({:>5.1}%)", t_thumb, t_thumb as f64*100.0/total as f64);
+        println!("  blur 128x128 x3: {:>8} ms ({:>5.1}%)", t_g128, t_g128 as f64*100.0/total as f64);
         println!("  TOTAL          : {:>8} ms", total);
         println!("  per file       : {:>8} ms", total / vids.len() as u128);
         println!("  ffmpeg calls   : {} ({:.1}/file)", calls, calls as f64 / vids.len() as f64);

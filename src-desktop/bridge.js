@@ -437,18 +437,10 @@
           height: r.height || 0,
           duration: r.duration || 0,
           bitrate: r.bitrate || 0,
-          grayFrames: [],
           blur: typeof r.blur === 'number' ? r.blur : -1,
           decodeFailed: !!r.decode_failed,
           error: r.error || null
         };
-        if (r.gray_b64) {
-          var gbin = atob(r.gray_b64);
-          var gu8 = new Uint8Array(gbin.length);
-          for (var gi = 0; gi < gbin.length; gi++) gu8[gi] = gbin.charCodeAt(gi);
-          var gcount = Math.floor(gu8.length / 1024);
-          for (var gk = 0; gk < gcount; gk++) out.grayFrames.push(gu8.subarray(gk * 1024, (gk + 1) * 1024));
-        }
         if (r.thumb_b64) {
           var bin = atob(r.thumb_b64);
           var u8 = new Uint8Array(bin.length);

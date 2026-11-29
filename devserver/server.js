@@ -114,15 +114,15 @@ function analyzeVideoNode(p) {
   const positions = duration > 0.2
     ? Array.from({ length: N }, (_, i) => ((i + 1) / (N + 1)) * duration)
     : [0.5];
-  const grays = [], vars = [];
+  const vars = [];
   let firstErr = null;
   positions.forEach((t, idx) => {
     const ts = t.toFixed(3);
-    const g1 = runFfmpeg(ff, ['-hide_banner', '-loglevel', 'error', '-ss', ts, '-i', abs, '-frames:v', '1', '-vf', 'scale=32:32:flags=bicubic,format=gray', '-f', 'rawvideo', '-pix_fmt', 'gray', '-']);
-    if (g1.ok && g1.out.length >= 32 * 32) grays.push(g1.out.subarray(0, 1024)); else if (!firstErr) firstErr = 'gray-frame-missing';
+    // 32×32 采样帧原用于视频相似度判定，该功能已移除，只保留 128×128 清晰度帧
     if (idx === 1 || idx === 2 || idx === 3) {
       const g2 = runFfmpeg(ff, ['-hide_banner', '-loglevel', 'error', '-ss', ts, '-i', abs, '-frames:v', '1', '-vf', 'scale=128:128:flags=bicubic,format=gray', '-f', 'rawvideo', '-pix_fmt', 'gray', '-']);
       if (g2.ok && g2.out.length >= 128 * 128) vars.push(laplacianVariance(g2.out, 128));
+      else if (!firstErr) firstErr = 'blur-frame-missing';
     }
   });
   vars.sort((a, b) => a - b);
@@ -134,9 +134,7 @@ function analyzeVideoNode(p) {
     const jt = runFfmpeg(ff, ['-hide_banner', '-loglevel', 'error', '-ss', (positions[0] || 0).toFixed(3), '-i', abs, '-frames:v', '1', '-vf', `scale=${ow}:${oh}`, '-q:v', '5', '-f', 'mjpeg', '-']);
     if (jt.ok && jt.out.length) thumb_b64 = jt.out.toString('base64');
   }
-  let grayBuf = Buffer.concat(grays.map(g => Buffer.from(g)));
-  const gray_b64 = grayBuf.toString('base64');
-  return { sha, width: w, height: h, duration, bitrate, gray_b64, blur, thumb_b64, decode_failed: grays.length === 0, error: firstErr };
+  return { sha, width: w, height: h, duration, bitrate, blur, thumb_b64, decode_failed: vars.length === 0, error: firstErr };
 }
 
 const commands = {
