@@ -633,6 +633,69 @@
     }
   })();
 
+  // ---------------- 缓存管理（「更多」侧边栏的「清理缓存」） ----------------
+  /*
+   * 缓存分两块，清理时一起清：
+   *   ① 磁盘：%TEMP%\pudone-thumbs 的视频封面 JPEG（Rust 命令）
+   *   ② IndexedDB 的 cache 仓：照片/视频的 sha、dHash、EXIF、缩略图等分析结果
+   *
+   * 不动 meta 仓，所以「最近打开文件夹」和设置都保留。
+   * 清完 ② 只影响速度（下次扫描重算），不影响正确性。
+   */
+  window.__pudCache = {
+    size: function () {
+      return call('thumb_cache_size').then(function (n) {
+        return Number(n) || 0;
+      }).catch(function () { return 0; });
+    },
+    clear: function () {
+      return call('clear_thumb_cache').then(function (n) {
+        return Number(n) || 0;
+      }).catch(function () { return 0; });
+    }
+  };
+
+  // 清 IndexedDB 的 cache 仓（站点自己的分析结果缓存）
+  window.__pudClearIdbCache = function () {
+    return new Promise(function (resolve) {
+      var req;
+      try { req = indexedDB.open('pudone-photo-organizer'); } catch (e) { resolve(0); return; }
+      req.onerror = function () { resolve(0); };
+      req.onsuccess = function () {
+        var db = req.result;
+        if (!db.objectStoreNames.contains('cache')) { db.close(); resolve(0); return; }
+        var tx;
+        try { tx = db.transaction('cache', 'readwrite'); } catch (e) { db.close(); resolve(0); return; }
+        var cleared = 0;
+        try {
+          var store = tx.objectStore('cache');
+          var cnt = store.count();
+          cnt.onsuccess = function () { cleared = cnt.result || 0; };
+          store.clear();
+        } catch (e) { /* 忽略 */ }
+        tx.oncomplete = function () { db.close(); resolve(cleared); };
+        tx.onerror = function () { db.close(); resolve(0); };
+        tx.onabort = function () { db.close(); resolve(0); };
+      };
+    });
+  };
+
+  // 字节数格式化（侧边栏显示用）
+  window.__pudFmtCache = function (n) {
+    if (n == null) return '…';
+    var v = Number(n) || 0;
+    if (v < 1024) return v + ' B';
+    if (v < 1024 * 1024) return (v / 1024).toFixed(1) + ' KB';
+    if (v < 1024 * 1024 * 1024) return (v / 1024 / 1024).toFixed(1) + ' MB';
+    return (v / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+  };
+
+  // 侧边栏打开时刷新一次占用
+  window.__pudRefreshCacheSize = function () {
+    if (typeof window.__pudSetCache !== 'function') return;
+    window.__pudCache.size().then(function (n) { window.__pudSetCache(n); });
+  };
+
   // ---------------- 路由守卫：只允许照片整理页面（其余页面一律删除） ----------------
   (function () {
     var ALLOW = /^\/(zh|zhHant|ja|es)?\/?photo-organizer(\/guide)?\/?([?#].*)?$/;

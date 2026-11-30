@@ -391,6 +391,18 @@ async fn video_thumb(path: String) -> Result<Vec<u8>, String> {
     video::video_thumb(path).await
 }
 
+/// 视频缩略图磁盘缓存占用（字节）。
+#[tauri::command]
+fn thumb_cache_size() -> u64 {
+    video::thumb_cache_bytes()
+}
+
+/// 清空视频缩略图磁盘缓存，返回释放的字节数。
+#[tauri::command]
+fn clear_thumb_cache() -> u64 {
+    video::clear_thumb_cache()
+}
+
 /// 用系统默认应用打开文件（与资源管理器双击一致）。
 /// 先试 "open" 动词；无关联应用时改用 "openas" 弹出系统「打开方式」选择器。
 #[tauri::command]
@@ -469,6 +481,8 @@ fn main() {
             ensure_dir,
             analyze_video,
             video_thumb,
+            thumb_cache_size,
+            clear_thumb_cache,
             open_with_default
         ])
         .run(tauri::generate_context!())

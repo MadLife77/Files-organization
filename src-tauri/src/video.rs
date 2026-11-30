@@ -296,6 +296,60 @@ fn thumb_cache_dir() -> Option<PathBuf> {
     Some(base)
 }
 
+/// 视频缩略图磁盘缓存占用（字节）。目录不存在就是 0。
+///
+/// 只统计 *.jpg：目录里若有别的东西（别的程序误放），不算进这个数。
+pub fn thumb_cache_bytes() -> u64 {
+    let dir = match thumb_cache_dir() {
+        Some(d) => d,
+        None => return 0,
+    };
+    let rd = match std::fs::read_dir(&dir) {
+        Ok(rd) => rd,
+        Err(_) => return 0,
+    };
+    let mut total = 0u64;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("jpg")) != Some(true) {
+            continue;
+        }
+        if let Ok(md) = entry.metadata() {
+            if md.is_file() {
+                total += md.len();
+            }
+        }
+    }
+    total
+}
+
+/// 清空视频缩略图磁盘缓存。返回删掉的字节数。
+///
+/// 只删 *.jpg，并且逐个删：目录本身留着（下次写缓存不用重建），
+/// 删不掉的单个文件跳过即可，不让整个清理失败。
+pub fn clear_thumb_cache() -> u64 {
+    let dir = match thumb_cache_dir() {
+        Some(d) => d,
+        None => return 0,
+    };
+    let rd = match std::fs::read_dir(&dir) {
+        Ok(rd) => rd,
+        Err(_) => return 0,
+    };
+    let mut freed = 0u64;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("jpg")) != Some(true) {
+            continue;
+        }
+        let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        if std::fs::remove_file(&p).is_ok() {
+            freed += len;
+        }
+    }
+    freed
+}
+
 /// 缓存键：路径 + 体积 + 修改时间（三者任一变化即视为不同文件）。
 fn thumb_cache_key(path: &str, size: u64, mtime_ms: i64) -> String {
     let mut h = Sha256::new();
