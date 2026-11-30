@@ -680,6 +680,19 @@
         // 直接派发 mouseenter（不冒泡）React 收不到，必须发 mouseover。
         h.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, cancelable: true }));
         h.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+        /*
+         * mouseover 会把 pudHover 置为 true，而真实指针并没有进 header，
+         * 于是永远不会有 mouseout 把它改回 false —— 3 秒计时器就再也不启动，
+         * 唤出一次之后胶囊再也不会自动收起。
+         * 这里在下一帧把 hover 复位；若指针确实停在 header 上则保留
+         * （那种情况浏览器自己会发 mouseout）。
+         */
+        requestAnimationFrame(function () {
+          if (!h.matches(':hover')) {
+            h.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, cancelable: true }));
+            h.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+          }
+        });
       }
       el.addEventListener('mouseenter', reveal);
       el.addEventListener('click', reveal);
