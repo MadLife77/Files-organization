@@ -10,6 +10,7 @@
 // 每帧产出：9×8 灰度 → dHash hex；第 2/3/4 个采样点额外取 128×128 灰度
 // 计算拉普拉斯方差，取中位数作为视频清晰度分（与照片 blur 同尺度）。
 
+use crate::shellmedia;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::io::Read;
@@ -230,29 +231,47 @@ pub fn analyze(path: &str) -> Result<VideoAnalysis, String> {
     }
     let sha = format!("{:x}", hasher.finalize());
 
-    let Some(ff) = locate_ffmpeg() else {
-        return Ok(VideoAnalysis {
-            sha,
-            width: 0,
-            height: 0,
-            duration: 0.0,
-            bitrate: 0,
-            blur: -1.0,
-            decode_failed: true,
-            error: Some("no-ffmpeg".into()),
-        });
-    };
-    eprintln!("[video] ffmpeg: {}", ff.display());
+    // ---- 元数据：Windows Shell 属性系统优先（不需要 ffmpeg）----
+    let shell = shellmedia::media_info(path);
+    let mut w = shell.map(|m| m.width).unwrap_or(0);
+    let mut h = shell.map(|m| m.height).unwrap_or(0);
+    let mut duration = shell.map(|m| m.duration).unwrap_or(0.0);
+    let mut bitrate = 0u64;
+    let mut error: Option<String> = None;
 
-    let probe_args = vec!["-hide_banner".to_string(), "-i".to_string(), path.to_string()];
-    let (_, _, stderr) = run_ffmpeg(&ff, &probe_args, 15_000).map_err(|e| e)?;
-    let (duration, bitrate, w, h) = parse_probe(&stderr);
+    // ---- 兜底：Shell 没给出宽高时才找 ffmpeg ----
+    // （Shell 的缩略图/属性处理器覆盖了常见容器，大多数机器上走不到这里）
+    if w == 0 || h == 0 {
+        if let Some(ff) = locate_ffmpeg() {
+            eprintln!("[video] fallback ffmpeg: {}", ff.display());
+            let probe_args = vec![
+                "-hide_banner".to_string(),
+                "-i".to_string(),
+                path.to_string(),
+            ];
+            // probe 失败不该让整个分析失败：SHA 已经算好，重复检测仍可用
+            if let Ok((_, _, stderr)) = run_ffmpeg(&ff, &probe_args, 15_000) {
+                let (d, b, fw, fh) = parse_probe(&stderr);
+                if fw > 0 && fh > 0 {
+                    w = fw;
+                    h = fh;
+                    duration = d;
+                    bitrate = b;
+                }
+            }
+        }
+    }
 
-    // 缩略图不再在扫描阶段生成：改为前端渲染时按需调用 video_thumb 命令，
-    // 由磁盘缓存兜住重复请求。扫描阶段只做 SHA-256 + probe（都不解码视频流）。
+    // 元数据取不到：标成「数据异常」，由前端提示，而不是「无法解码」。
+    //
+    // decode_failed 现在的含义是「元数据不可用」，不是「视频坏了」——
+    // 封面由 video_thumb 按需生成（Shell 优先，缓存兜住），与这个标志无关。
+    // 所以即使这里为 true，卡片照样能有封面图。
     let blur = -1.0;
-    let first_err: Option<String> = None;
     let decode_failed = w == 0 || h == 0;
+    if decode_failed {
+        error = Some("meta-unavailable".into());
+    }
 
     Ok(VideoAnalysis {
         sha,
@@ -262,7 +281,7 @@ pub fn analyze(path: &str) -> Result<VideoAnalysis, String> {
         bitrate,
         blur,
         decode_failed,
-        error: first_err,
+        error,
     })
 }
 
@@ -314,8 +333,16 @@ pub async fn video_thumb(path: String) -> Result<Vec<u8>, String> {
         }
     }
 
-    // 2) 未命中：生成
-    let ff = locate_ffmpeg().ok_or_else(|| "no-ffmpeg".to_string())?;
+    // 2) 未命中：先让 Windows Shell 出封面（资源管理器同一套，不需要 ffmpeg）
+    if let Some(jpeg) = shellmedia::cover_jpeg(&path, 256) {
+        if let Some(dir) = thumb_cache_dir() {
+            let _ = std::fs::write(dir.join(format!("{key}.jpg")), &jpeg);
+        }
+        return Ok(jpeg);
+    }
+
+    // 3) Shell 也拿不到才退回 ffmpeg（老机器 / 特殊容器）
+    let ff = locate_ffmpeg().ok_or_else(|| "no-cover".to_string())?;
     let probe_args = vec!["-hide_banner".to_string(), "-i".to_string(), path.clone()];
     let (_, _, stderr) = run_ffmpeg(&ff, &probe_args, 15_000)?;
     let (_duration, _br, w, h) = parse_probe(&stderr);
@@ -356,7 +383,7 @@ pub async fn video_thumb(path: String) -> Result<Vec<u8>, String> {
         return Err("thumb-failed".into());
     }
 
-    // 3) 写缓存（失败不影响返回）
+    // 4) 写缓存（失败不影响返回）
     if let Some(dir) = thumb_cache_dir() {
         let _ = std::fs::write(dir.join(format!("{key}.jpg")), &out);
     }

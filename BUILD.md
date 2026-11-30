@@ -109,6 +109,7 @@ node tools/rebuild_frontend.js
 | E | `patch_timeline.js` | **时间轴显示全部文件**：遍历 `O.concat(Vv)`、日期分组量词改 `po.nFiles`、标签计数 `O.length+Vv.length` |
 | F | `patch_remove_vsim.js` | **移除「相似视频」**：删 `GtVideo()`、视图键 `vsim`、5 语言 i18n、图标、视图分支、标签计数、`grayFrames` 透传 |
 | G | `patch_remove_vblur.js` | **移除「视频低质/模糊」**：删 `KbV()`、视图键 `vblur`、5 语言 i18n、图标、视图分支、标签计数；照片模糊（`blurThreshold` / `po.view.blur`）保持不动 |
+| I | `patch_video_cover.js` | **视频封面改 Windows Shell**：配合 `src-tauri/src/shellmedia.rs`，封面与宽高/时长由系统 Shell 提供，不再依赖 ffmpeg；元数据取不到时卡片显示灰色「数据异常」而非「无法解码」 |
 | H | `patch_remove_backup.js` | **移除「备份管理」+ 详情缩略图 + 重复视频组入口**：删备份抽屉/批次预览/IndexedDB `backups` 仓/恢复与清空逻辑/19 条 i18n；`eo()` 改为直接 `removeEntry`（bridge 传 `toTrash:true` → Rust `SHFileOperationW` 进回收站）；详情面板缩略图回退到 `window.__pudThumbUrl`；概览加「重复视频组」磁贴；同步入口分片与介绍页里「删除前自动备份」的宣传文案 |
 
 > **为什么分两阶段调用 `patch_manual.js`**：M4 修改的行由阶段 B 的 `patch_frontend.js`
@@ -284,6 +285,22 @@ src-tauri/resources/ffmpeg.exe
 `src-tauri/src/video.rs` 通过 `include_bytes!("../resources/ffmpeg.exe")` 把它**编译进 exe**，
 首次分析视频时自动释放到 `%LOCALAPPDATA%\local.photo-organizer.pudone\bin\ffmpeg.exe` 并复用。
 因此 `target-final/release/pudone-photo-organizer.exe` 才有约 115 MB。
+
+### 现在还需要 ffmpeg 吗
+
+**默认不需要了。** 视频封面与宽高/时长改由 **Windows Shell** 提供
+（`src-tauri/src/shellmedia.rs`，走 `IShellItemImageFactory` 与 `IPropertyStore`），
+就是资源管理器显示视频封面用的同一套 API，不引入任何解码器。
+
+取图顺序（`video.rs`）：
+
+1. 磁盘缓存 `%TEMP%\pudone-thumbs`（键 = 路径 + 体积 + 修改时间）
+2. **Windows Shell 封面**（不需要 ffmpeg）
+3. ffmpeg 抽帧（老系统 / Shell 认不出的特殊容器才走这里）
+4. 占位图
+
+ffmpeg 现在只作为**第 3 级兜底**。不内嵌它时用
+`cargo build --release --no-default-features`，exe 约 **8.7 MB**，视频功能完整可用。
 
 ### 找不到文件时
 

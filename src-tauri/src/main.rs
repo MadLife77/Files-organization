@@ -15,6 +15,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 mod hookguard;
+mod shellmedia;
 mod video;
 
 #[derive(Serialize)]

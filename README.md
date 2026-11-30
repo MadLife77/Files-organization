@@ -60,7 +60,8 @@
 | --- | --- | --- |
 | 界面 / 视图 / 聚类 / 勾选逻辑 | 站点原 JS（WebView2 内运行） | 与在线版同一引擎、同一份代码 |
 | 照片算法（SHA-256、dHash、拉普拉斯、缩略图） | 站点原 Worker（WebView2 内运行） | **刻意保留在前端**：Chromium 的重采样滤波与任何 Rust 图像库都有数值差异，移过去会让分组结果偏离在线版 |
-| 视频分析 | **Rust**（`src-tauri/src/video.rs`） | 图像 API 解不了视频：ffmpeg 抽帧 → SAD / 拉普拉斯 / 流式 SHA-256 / JPEG 缩略图 |
+| 视频封面 | **Rust**（`src-tauri/src/shellmedia.rs`） | Windows Shell（`IShellItemImageFactory` + `IPropertyStore`），与资源管理器同一套 API，**不需要 ffmpeg** |
+| 视频分析 | **Rust**（`src-tauri/src/video.rs`） | 流式 SHA-256 做精确重复；元数据优先取 Shell 属性，取不到才退回 ffmpeg probe |
 | 文件系统 | **Rust**（`src-tauri/src/main.rs`，13 个 Tauri command） | 枚举/读/写/复制/移动/删除/建目录；删除走 `SHFileOperationW` 进回收站，字节**不经过 JS** |
 | 桥接 | `frontend/bridge.js`（本项目自有） | 模拟 File System Access API，把浏览器 API 翻译成 Tauri IPC / devserver HTTP |
 

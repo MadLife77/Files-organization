@@ -83,7 +83,7 @@ const PHASE_B = [
 //     index-CfLTES7r.js 与 photo-organizer-DfUVYpOH.js 因同一条补丁改宣传文案而变化。
 const EXPECTED_SHA = {
   'index-CfLTES7r.js': 'f9ab42f27b84154ebb773307512fb7f639fd79f7e1e333330417716ce2e8d069',
-  'index-Rt5cYZTs.js': '148f46a7dd71661e423454dd487302b946fc16b181bf624c22421f8c74a56b38',
+  'index-Rt5cYZTs.js': 'ee4fb8243ae0d044533c4067adabd584c47760bffa74474c497c4441f4885ac0',
   'ToolPageWrapper-9hNFy47P.js': '899a35d84136491add599f67e76fcc35376857d0d2a622e42c93eea36c3d5ebf',
   'photo-organizer-DfUVYpOH.js': '24d8a976642c21263c28865588ae540e9845bdbe9181a20537b05f36375d4dd5',
 };
@@ -489,6 +489,9 @@ function applyPatches() {
 
   log('   阶段 H：移除「备份管理」+ 详情面板复用卡片缩略图 + 「重复视频组」入口');
   runTool('patch_remove_backup.js', [tool, entry, path.join(ASSETS, 'photo-organizer-DfUVYpOH.js')]);
+
+  log('   阶段 I：视频封面改 Windows Shell（元数据缺失显示「数据异常」）');
+  runTool('patch_video_cover.js', [tool]);
 }
 
 // ---------------------------------------------------------------------------
