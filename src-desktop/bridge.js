@@ -633,6 +633,81 @@
     }
   })();
 
+  // ---------------- 顶栏自动收起：唤出箭头 ----------------
+  /*
+   * 胶囊模式 5 秒无悬停会把 header 收到高度 0（React 里控制）。
+   * 收起后需要一个可点的箭头把人唤回来。
+   *
+   * 为什么不用 ::after：header 带 pointer-events:none，伪元素跟着失效，点不到。
+   * 所以直接往 body 插一个独立 fixed 的 <button>，不碰 React 树。
+   * 显隐用**内联样式**控制（不用 class），避免与站点 CSS 优先级打架。
+   */
+  (function () {
+    var ARROW_ID = 'pud-pill-reveal';
+    var arrow = null;
+
+    function makeArrow() {
+      if (document.getElementById(ARROW_ID)) { arrow = document.getElementById(ARROW_ID); return; }
+      var el = document.createElement('button');
+      el.id = ARROW_ID;
+      el.type = 'button';
+      el.setAttribute('aria-label', '展开顶栏');
+      el.title = '展开顶栏';
+      el.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" ' +
+        'fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
+        '<polyline points="6 9 12 15 18 9"></polyline></svg>';
+      // 内联样式：默认隐藏，只在收起时显示
+      el.style.cssText = [
+        'position:fixed', 'top:0', 'left:50%', 'transform:translateX(-50%)',
+        'width:38px', 'height:22px', 'border:0', 'border-radius:0 0 10px 10px',
+        'background:rgba(68,58,48,.9)', 'color:#fff',
+        'display:flex', 'align-items:center', 'justify-content:center',
+        'cursor:pointer', 'box-shadow:0 2px 6px rgba(0,0,0,.2)', 'z-index:51',
+        'opacity:0', 'pointer-events:none',
+        'transition:opacity .2s ease',
+      ].join(';');
+
+      function reveal() {
+        var h = document.querySelector('header.pud-pill-header');
+        if (!h) return;
+        // React 的 onMouseEnter 由 mouseover 事件委托实现，
+        // 直接派发 mouseenter（不冒泡）React 收不到，必须发 mouseover。
+        h.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, cancelable: true }));
+        h.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      }
+      el.addEventListener('mouseenter', reveal);
+      el.addEventListener('click', reveal);
+
+      document.body.appendChild(el);
+      arrow = el;
+    }
+
+    function sync() {
+      if (!arrow) makeArrow();
+      var h = document.querySelector('header.pud-pill-header');
+      var on = !!h && h.classList.contains('pud-pill-hidden');
+      // 直接写内联样式，避免任何 CSS 优先级问题
+      arrow.style.opacity = on ? '1' : '0';
+      arrow.style.pointerEvents = on ? 'auto' : 'none';
+    }
+
+    function boot() {
+      makeArrow();
+      sync();
+      if (typeof MutationObserver === 'function') {
+        new MutationObserver(sync).observe(document.body, {
+          attributes: true, attributeFilter: ['class'], subtree: true, childList: true,
+        });
+      }
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', boot);
+    } else {
+      boot();
+    }
+  })();
+
   // ---------------- 缓存管理（「更多」侧边栏的「清理缓存」） ----------------
   /*
    * 缓存分两块，清理时一起清：

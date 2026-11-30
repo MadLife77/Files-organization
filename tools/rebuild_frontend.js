@@ -82,8 +82,8 @@ const PHASE_B = [
 //     patch_remove_backup（移除备份管理 + 详情缩略图 + 重复视频组入口）而变化。
 //     index-CfLTES7r.js 与 photo-organizer-DfUVYpOH.js 因同一条补丁改宣传文案而变化。
 const EXPECTED_SHA = {
-  'index-CfLTES7r.js': 'f49ad0e519c5c3f787e286def9c6cfbdcd0122296e622e6bec8298b155072444',
-  'index-Rt5cYZTs.js': '84dc7711c72ba52e0b2504e256f3688dafc1b93c7b1aa79c6b7508d9d465b07f',
+  'index-CfLTES7r.js': '32bf0c6d57327ca932044a4dbb784c9a713be123b02cb49ecfab2f787af3e563',
+  'index-Rt5cYZTs.js': '789a59c91eaf86e1f647ccc3e0c92a733208e20c19dd0b03909451dff4ccbe6b',
   'ToolPageWrapper-9hNFy47P.js': '899a35d84136491add599f67e76fcc35376857d0d2a622e42c93eea36c3d5ebf',
   'photo-organizer-DfUVYpOH.js': '24d8a976642c21263c28865588ae540e9845bdbe9181a20537b05f36375d4dd5',
 };
@@ -498,6 +498,9 @@ function applyPatches() {
 
   log('   阶段 K：徽标常显 + 「照片整理」按钮切紧凑胶囊');
   runTool('patch_ui_compact.js', [entry, tool]);
+
+  log('   阶段 L：胶囊默认 + 5 秒无悬停自动收起');
+  runTool('patch_ui_autohide.js', [entry, tool]);
 }
 
 // ---------------------------------------------------------------------------
