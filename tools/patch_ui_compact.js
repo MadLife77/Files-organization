@@ -31,7 +31,7 @@ function patchTool(file) {
   const OLD = 'className:"absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-gray-500/70 text-white text-[10px] leading-none flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-red-500 transition",children:"✕"';
 
   // 新样式：常显；✕ 黑色；悬停时才变红底白字（原有红色圆形样式不变）
-  const NEW = 'className:"absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-gray-200 text-gray-900 text-[10px] leading-none flex items-center justify-center shadow-sm ring-1 ring-gray-300/70 opacity-100 hover:bg-red-500 hover:text-white hover:ring-red-500 transition",children:"✕"';
+  const NEW = 'className:"absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-gray-200 text-gray-900 text-[10px] leading-none flex items-center justify-center shadow-sm opacity-100 hover:bg-red-500 hover:text-white transition",children:"✕"';
 
   s = mustRep(s, OLD, NEW, 'K1 徽标常显 + ✕ 黑色');
   console.log('OK   K1 徽标常显、✕ 改黑、悬停恢复红色');
