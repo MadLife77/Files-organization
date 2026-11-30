@@ -82,8 +82,8 @@ const PHASE_B = [
 //     patch_remove_backup（移除备份管理 + 详情缩略图 + 重复视频组入口）而变化。
 //     index-CfLTES7r.js 与 photo-organizer-DfUVYpOH.js 因同一条补丁改宣传文案而变化。
 const EXPECTED_SHA = {
-  'index-CfLTES7r.js': 'ca765889264151c7e553635764f7a551ab78ef6df2f7a2b3b807c4d7f1231668',
-  'index-Rt5cYZTs.js': 'e17758d8f4c37b6c8de701602f28c26670fe213af1e98e7759175e3cccac6c2f',
+  'index-CfLTES7r.js': 'f49ad0e519c5c3f787e286def9c6cfbdcd0122296e622e6bec8298b155072444',
+  'index-Rt5cYZTs.js': '84dc7711c72ba52e0b2504e256f3688dafc1b93c7b1aa79c6b7508d9d465b07f',
   'ToolPageWrapper-9hNFy47P.js': '899a35d84136491add599f67e76fcc35376857d0d2a622e42c93eea36c3d5ebf',
   'photo-organizer-DfUVYpOH.js': '24d8a976642c21263c28865588ae540e9845bdbe9181a20537b05f36375d4dd5',
 };
@@ -495,6 +495,9 @@ function applyPatches() {
 
   log('   阶段 J：界面打磨（顶栏贴右 / 清理缓存 / 最近记录删除按钮）');
   runTool('patch_ui_polish.js', [entry, tool]);
+
+  log('   阶段 K：徽标常显 + 「照片整理」按钮切紧凑胶囊');
+  runTool('patch_ui_compact.js', [entry, tool]);
 }
 
 // ---------------------------------------------------------------------------
