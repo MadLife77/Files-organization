@@ -34,20 +34,17 @@ Analytics 以保证零外部请求；注入路径归一化脚本与 `bridge.js` 
 
 ---
 
-## 2. FFmpeg（不随本仓库分发）
+## 2. 视频能力：无第三方二进制
 
-| 项 | 值 |
-| --- | --- |
-| 版本 | ffmpeg 9.0.2 essentials build |
-| 来源 | https://www.gyan.dev/ffmpeg/builds/ |
-| 许可 | **GPL**（该构建启用 `--enable-gpl --enable-version3`，链接 x264/x265 等 GPL 组件） |
-| 许可全文 | https://ffmpeg.org/legal.html 、https://www.gnu.org/licenses/gpl-3.0.html |
+本程序**不捆绑、不调用任何第三方可执行文件或解码库**。
 
-`ffmpeg.exe` 由使用者自行下载并放到 `src-tauri/resources/ffmpeg.exe`，随后被
-`include_bytes!` 编译进 exe。**若你分发含内嵌 ffmpeg 的 exe，必须同时提供 FFmpeg 的
-许可文本与源码获取方式**（GPL 合规要求）。
+视频的封面、宽高、时长全部由 **Windows Shell** 提供
+（`IShellItemImageFactory` / `IPropertyStore`，即资源管理器显示视频封面所用的同一套
+系统 API）；精确重复检测用 Rust 标准实现流式 SHA-256。二者都不引入 GPL 或其它
+第三方许可义务。
 
-本项目的 MIT 许可**不覆盖** ffmpeg。
+> 早期版本曾内嵌 ffmpeg 9.0.2（essentials，GPL）。该依赖已于 2026-12-01 整体移除，
+> 相关二进制、特性开关与文档引用一并删除。
 
 ---
 

@@ -39,6 +39,6 @@ It does NOT cover, and this repository does NOT distribute:
     here. They are obtained at build time by tools/rebuild_frontend.js and are
     for personal local use only. See NOTICE.
 
-  - ffmpeg.exe. It is an independent third-party program distributed under its
-    own license (the "essentials" build includes GPL components). If you
-    redistribute it, you must include its license text as well. See NOTICE.
+  - (removed) ffmpeg.exe. Earlier builds bundled a GPL ffmpeg binary; it was
+    removed on 2026-12-01. Video covers and metadata now come from Windows Shell
+    APIs, so no third-party binary is bundled or invoked. See NOTICE.

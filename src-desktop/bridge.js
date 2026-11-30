@@ -450,17 +450,17 @@
           decodeFailed: !!r.decode_failed,
           error: r.error || null
         };
-        if (out.error === 'no-ffmpeg' && !window.__pudNoFfWarned) {
+        if (out.error === 'meta-unavailable' && !window.__pudNoFfWarned) {
           window.__pudNoFfWarned = true;
           try {
-            alert('视频分析需要 ffmpeg.exe 与主程序放在同一目录（照片功能不受影响）。\n\n当前视频仅列出条目与元数据，无法生成缩略图。\n可从 gyan.dev 或 BtbN/FFmpeg-Builds 下载便携版 ffmpeg.exe。');
+            alert('这个视频的元数据读取不到（资源管理器也显示不出缩略图时会这样）。\n\n当前视频仅列出条目与文件指纹，重复检测仍然可用；照片功能不受影响。');
           } catch (e) { /* 忽略 */ }
         }
         return out;
       });
     },
     // 按需取缩略图：Rust 侧带磁盘缓存（键=路径+体积+修改时间），
-    // 重复请求同一文件时不再调用 ffmpeg。
+    // 封面由 Windows Shell 提供，重复请求同一文件直接走缓存。
     thumb: function (path) {
       return call('video_thumb', { path: path }).then(function (bytes) {
         if (!bytes || !bytes.length) throw new Error('video_thumb: empty');
@@ -684,17 +684,34 @@
          * mouseover 会把 pudHover 置为 true，而真实指针并没有进 header，
          * 于是永远不会有 mouseout 把它改回 false —— 3 秒计时器就再也不启动，
          * 唤出一次之后胶囊再也不会自动收起。
-         * 这里在下一帧把 hover 复位；若指针确实停在 header 上则保留
-         * （那种情况浏览器自己会发 mouseout）。
+         *
+         * 但复位**不能和 mouseover 在同一帧**：React 18 会把同一帧内的
+         * setState 批处理合并，pudSetHover(true) 和 pudSetHover(false)
+         * 一起提交，最终 hover 仍是 false → 效果是「点了没反应」
+         * （实测：真实点击确实到达箭头，click 事件 isTrusted=true，
+         *   但 header 的 hidden 状态不变）。
+         * 所以延后 150ms 再复位：先让展开的那次更新真正提交，
+         * 再清掉 hover 让 3 秒计时器重新开始。
          */
-        requestAnimationFrame(function () {
-          if (!h.matches(':hover')) {
-            h.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, cancelable: true }));
-            h.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
-          }
-        });
+        setTimeout(function () {
+          if (h.matches(':hover')) return;   // 指针真在 header 上，交给浏览器自己的 mouseout
+          h.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, cancelable: true }));
+          h.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+        }, 150);
       }
-      el.addEventListener('mouseenter', reveal);
+      /*
+       * 唤出必须只由 click 触发，**不能挂 mouseenter**。
+       *
+       * 踩过的坑：鼠标移到箭头上时 mouseenter 先把胶囊展开了，
+       * 而箭头和胶囊在屏幕上几乎同一位置（箭头 top:0 高 22px，
+       * 胶囊展开后中心就在那附近）。指针没动，但指针下方已经换成了
+       * 胶囊按钮 —— 紧接着的 mouseup / click 就落到了胶囊上，
+       * 触发胶囊自己的 onClick:()=>xe(!1)，立刻切回浅色顶栏。
+       * 用户看到的就是「点箭头没反应」（实际是展开又马上被点回去了）。
+       *
+       * 所以：只监听 click。展开只发生在完整的点击之后，
+       * 那时这次点击的事件已经结束，不会误触胶囊。
+       */
       el.addEventListener('click', reveal);
 
       document.body.appendChild(el);

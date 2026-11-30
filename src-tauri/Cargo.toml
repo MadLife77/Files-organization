@@ -17,11 +17,6 @@ rfd = "0.15"
 base64 = "0.22"
 sha2 = "0.10"
 
-[features]
-embedded-ffmpeg = []
-default = ["embedded-ffmpeg"]
-# 无 resources/ffmpeg.exe 时可用 --no-default-features 构建（视频功能降级为需 PATH 提供 ffmpeg）
-
 [profile.release]
 strip = true
 lto = true

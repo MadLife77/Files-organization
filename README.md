@@ -61,7 +61,7 @@
 | 界面 / 视图 / 聚类 / 勾选逻辑 | 站点原 JS（WebView2 内运行） | 与在线版同一引擎、同一份代码 |
 | 照片算法（SHA-256、dHash、拉普拉斯、缩略图） | 站点原 Worker（WebView2 内运行） | **刻意保留在前端**：Chromium 的重采样滤波与任何 Rust 图像库都有数值差异，移过去会让分组结果偏离在线版 |
 | 视频封面 | **Rust**（`src-tauri/src/shellmedia.rs`） | Windows Shell（`IShellItemImageFactory` + `IPropertyStore`），与资源管理器同一套 API，**不需要 ffmpeg** |
-| 视频分析 | **Rust**（`src-tauri/src/video.rs`） | 流式 SHA-256 做精确重复；元数据优先取 Shell 属性，取不到才退回 ffmpeg probe |
+| 视频分析 | **Rust**（`src-tauri/src/video.rs`） | 流式 SHA-256 做精确重复；宽/高/时长全部来自 Shell 属性，**不依赖任何外部解码器** |
 | 文件系统 | **Rust**（`src-tauri/src/main.rs`，13 个 Tauri command） | 枚举/读/写/复制/移动/删除/建目录；删除走 `SHFileOperationW` 进回收站，字节**不经过 JS** |
 | 桥接 | `frontend/bridge.js`（本项目自有） | 模拟 File System Access API，把浏览器 API 翻译成 Tauri IPC / devserver HTTP |
 
@@ -84,11 +84,7 @@
 # 1. 重建前端（必需，本仓库不含版权资源）
 node tools/rebuild_frontend.js
 
-# 2. 放 ffmpeg（视频功能需要；照片不需）
-#    下载 ffmpeg 9.0.2 essentials → src-tauri/resources/ffmpeg.exe
-#    或跳过并在构建时用 --no-default-features
-
-# 3. 构建
+# 2. 构建（无需任何外部依赖；视频封面/元数据走 Windows Shell）
 cd src-tauri && cargo build --release
 # → src-tauri/target/release/pudone-photo-organizer.exe
 ```
@@ -108,9 +104,8 @@ pudone-photo-organizer/
 │   ├── tauri.conf.json          # 窗口、CSP、资源目录
 │   ├── .cargo/config.toml       # 主线程栈 512 MB
 │   ├── src/main.rs              # 13 个 Tauri command + 单元测试
-│   ├── src/video.rs             # ffmpeg 抽帧、SAD、拉普拉斯、流式 SHA-256
+│   ├── src/video.rs             # 流式 SHA-256 + Shell 元数据（无外部解码器）
 │   ├── src/hookguard.rs         # 注入钩子 IPC 对象遮蔽
-│   ├── resources/ffmpeg.exe     # （不提交，自行放置）
 │   └── icons/
 ├── src-desktop/bridge.js        # ★ 桌面桥接层（自有代码；构建时复制进 frontend/）
 ├── frontend/                    # （不提交，由 tools/rebuild_frontend.js 重建）
@@ -149,7 +144,6 @@ pudone-photo-organizer/
 
 - `frontend/` 中的界面资源 —— 版权归 **pudone!**，由 `tools/rebuild_frontend.js` 从上游获取，
   仅限个人本地复刻使用，**不得再分发**。
-- `ffmpeg.exe` —— 遵循其自身许可（essentials 构建含 GPL 组件），分发时需一并提供许可文本。
 - 视频检测的**行为设计**参考了 [0x90d/videoduplicatefinder](https://github.com/0x90d/videoduplicatefinder)
   （AGPL-3.0）的公开文档与行为语义（均匀百分比采样、灰度 SAD、时长容差预过滤、暗帧过滤思想），
   **代码为独立实现，未复制其源码**。若未来直接采用其代码，整个项目需转为 AGPL-3.0。

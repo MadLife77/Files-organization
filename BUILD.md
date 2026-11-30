@@ -17,7 +17,7 @@
 1. [环境依赖与版本](#1-环境依赖与版本)
 2. [重建 frontend/](#2-重建-frontendcopyrighted)
    - [2.3 上游漂移与离线构建](#23-上游漂移与离线构建) ← **断网/上游改版时看这里**
-3. [内嵌 ffmpeg 的来源与放置](#3-内嵌-ffmpeg-的来源与放置)
+3. [视频能力：不需要任何外部依赖](#3-视频能力不需要任何外部依赖)
 4. [构建 exe](#4-构建-exe)
 5. [产物校验](#5-产物校验)
 6. [devserver：不装 Rust 也能验前端](#6-devserver不装-rust-也能验前端)
@@ -258,71 +258,29 @@ node tools/pin_upstream.js --accept-new   # 接受上游当前字节
 
 ---
 
-## 3. 内嵌 ffmpeg 的来源与放置
+## 3. 视频能力：不需要任何外部依赖
 
-### 为什么要它
+视频封面、宽高、时长**全部由 Windows Shell 提供**（`src-tauri/src/shellmedia.rs`，
+走 `IShellItemImageFactory` 与 `IPropertyStore`）——就是资源管理器显示视频封面用的
+同一套 API，不引入任何解码器或外部可执行文件。
 
-视频无法用浏览器图像 API 解码，也没有跨平台内置解码器。视频检测（重复/相似/模糊/大文件）
-全部依赖 ffmpeg 抽帧：均匀采样 6 帧 → 32×32 灰度 SAD、128×128 拉普拉斯清晰度、流式 SHA-256、
-256px JPEG 缩略图。**照片功能完全不需要 ffmpeg。**
+| 能力 | 实现 | 依赖 |
+| --- | --- | --- |
+| 宽 / 高 / 时长 | `IPropertyStore`（FMTID_Media） | Windows 自带 |
+| 封面 JPEG | `IShellItemImageFactory` + GDI+ 编码 | Windows 自带 |
+| 精确重复检测 | Rust 内流式 SHA-256 | 无 |
+| 视频清晰度（模糊筛选） | **不再计算**，`blur` 恒为 `-1.0` | — |
 
-### 版本与来源
-
-| 项 | 值 |
-| --- | --- |
-| 版本 | **ffmpeg 9.0.2 essentials build** |
-| 来源 | [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) 的 `ffmpeg-release-essentials.zip` |
-| 平台 | `ffmpeg.exe`（Windows x64 静态构建） |
-| 体积 | 约 **105 MB**（`105,423,872` 字节） |
-| 许可 | essentials 构建**含 GPL 组件**（`--enable-gpl --enable-version3`），随包分发需一并提供其许可文本 |
-
-下载后解压，取其中的 `ffmpeg.exe`，放到：
-
-```
-src-tauri/resources/ffmpeg.exe
-```
-
-`src-tauri/src/video.rs` 通过 `include_bytes!("../resources/ffmpeg.exe")` 把它**编译进 exe**，
-首次分析视频时自动释放到 `%LOCALAPPDATA%\local.photo-organizer.pudone\bin\ffmpeg.exe` 并复用。
-因此 `target-final/release/pudone-photo-organizer.exe` 才有约 115 MB。
-
-### 现在还需要 ffmpeg 吗
-
-**默认不需要了。** 视频封面与宽高/时长改由 **Windows Shell** 提供
-（`src-tauri/src/shellmedia.rs`，走 `IShellItemImageFactory` 与 `IPropertyStore`），
-就是资源管理器显示视频封面用的同一套 API，不引入任何解码器。
-
-取图顺序（`video.rs`）：
+取封面顺序（`video.rs::video_thumb`）：
 
 1. 磁盘缓存 `%TEMP%\pudone-thumbs`（键 = 路径 + 体积 + 修改时间）
-2. **Windows Shell 封面**（不需要 ffmpeg）
-3. ffmpeg 抽帧（老系统 / Shell 认不出的特殊容器才走这里）
-4. 占位图
+2. Windows Shell 封面 → 写缓存并返回
+3. 拿不到（资源管理器也显示不出封面）→ 前端用占位图
 
-ffmpeg 现在只作为**第 3 级兜底**。不内嵌它时用
-`cargo build --release --no-default-features`，exe 约 **8.7 MB**，视频功能完整可用。
-
-### 找不到文件时
-
-- `Cargo.toml` 的默认特性 `embedded-ffmpeg` 需要该文件存在。**没有它请显式关闭特性**：
-
-  ```bash
-  cd src-tauri
-  cargo build --release --no-default-features
-  ```
-
-  这样视频功能退化为运行时查找 ffmpeg，exe 也回到约 8.5 MB。
-
-### 运行时查找优先级
-
-可运行时的 ffmpeg 解析顺序（见 `video.rs::locate_ffmpeg`）：
-
-1. `PUD_FFMPEG` 环境变量指定的路径
-2. 主程序同目录（或同目录 `bin\`）下的 `ffmpeg.exe`——**可自行替换版本**
-3. exe 内嵌版（释放到应用数据目录）
-4. 系统 `PATH` 中的 `ffmpeg`
-
-没有可用 ffmpeg 时：视频条目仍会被列出，但标记「无法分析」并弹提示；**照片功能不受影响**。
+> **历史说明**：早期版本内嵌了 105 MB 的便携 ffmpeg 做抽帧，exe 因此有 114 MB。
+> 实测 Shell 覆盖了 mp4/mkv/mov/webm 等常见容器后已整体移除，
+> exe 从 **114 MB 降到 8.7 MB**。唯一的删减能力是视频的「模糊」筛选
+> （需要逐帧灰度计算，Shell 不提供），照片的模糊筛选不受影响。
 
 ---
 
@@ -342,12 +300,7 @@ node tools/rebuild_frontend.js
 HTTPS_PROXY=http://127.0.0.1:7897 node tools/rebuild_frontend.js   # 显式走代理
 # 期望看到四个 ✓ 的 SHA-256 指纹
 
-# ── 2. 放置 ffmpeg（视频功能需要；只要照片可跳过并用 --no-default-features）──
-# 下载 ffmpeg 9.0.2 essentials（见 §3），解压后取 ffmpeg.exe：
-mkdir -p src-tauri/resources
-cp /path/to/ffmpeg.exe src-tauri/resources/ffmpeg.exe
-
-# ── 3. 构建 ────────────────────────────────────────────────────
+# ── 2. 构建（无需任何外部依赖，见 §3）─────────────────────────────
 cd src-tauri
 cargo test --release      # 可选：Rust command 层单测
 cargo build --release
@@ -358,7 +311,7 @@ cargo build --release
 
 ```bash
 # 0. 前置：已完成 §2 的 node tools/rebuild_frontend.js，且 frontend/ 存在
-# 0. 前置：已按 §3 放置 src-tauri/resources/ffmpeg.exe（或决定用 --no-default-features）
+# 0. 前置：无外部依赖，视频能力全部走 Windows Shell（见 §3）
 
 cd src-tauri
 
@@ -428,8 +381,8 @@ rustflags = ["-C", "link-args=/STACK:536870912"]
 
 | 构建方式 | 实测体积 | 说明 |
 | --- | --- | --- |
-| 默认（内嵌 ffmpeg） | **114,109,952 B**（约 108.8 MiB） | 2026-11-29 用 rustc 1.100.1 干净构建实测 |
-| `--no-default-features` | 约 8.5 MB | 不内嵌 ffmpeg |
+| 默认 | **8,654,848 B**（约 8.25 MiB） | 2026-12-01 用 rustc 1.100.1 干净构建实测 |
+| （历史）内嵌 ffmpeg | 114,109,952 B（约 108.8 MiB） | 2026-11-29 实测；ffmpeg 已于 2026-12-01 整体移除 |
 
 > **exe 不做字节级复现**：Rust 构建含时间戳与路径，体积和哈希会随工具链版本、
 > 构建目录浮动。**严格的校验点是上面三个前端分片的 SHA-256**——只要它们匹配，
@@ -486,7 +439,7 @@ cargo test --release
 ```
 
 覆盖 Rust 命令层：`list_dir`/`stat_file`/`read_file_range` 往返、写/截断/复制/移动/删除、
-`laplacian_variance` 锐利度排序、内嵌 ffmpeg 原子释放、`parse_probe` 字段解析。
+`thumb_cache_key` 缓存键随路径/体积/时间变化、`analyze` 对不存在文件报错。
 
 ### 前端锚点校验
 
@@ -502,7 +455,6 @@ node tools/verify_anchors.js <上游原始入口分片>
 | --- | --- |
 | `PUD_AUTO_PICK=<目录>` | 点「选择照片文件夹」时跳过对话框，直接返回指定目录（CI/自动化验收） |
 | `PUD_DATA_DIR=<目录>` | 覆盖 WebView2 数据目录（默认 `%LOCALAPPDATA%\local.photo-organizer.pudone`） |
-| `PUD_FFMPEG=<路径>` | 指定 ffmpeg 可执行文件，优先级最高 |
 | `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9223` | 开 CDP 调试端口（配合 `devserver/cdp-eval.js`） |
 
 ---
@@ -559,8 +511,9 @@ NO_PROXY=1 node tools/rebuild_frontend.js
 建议无论如何都生成一次归档，之后 `--offline` 就再也不用碰网络。
 
 **视频不显示 / 无缩略图**
-检查是否放了 `src-tauri/resources/ffmpeg.exe` 并用默认特性构建；或运行时把 `ffmpeg.exe`
-放到主程序同目录。照片功能不受影响。
+本程序不依赖任何外部解码器，封面来自 Windows Shell。若某个视频没有封面，
+先在资源管理器里确认它能否显示缩略图——资源管理器也显示不出来时本程序同样没有。
+此时卡片显示占位图，重复检测（SHA-256）仍正常。照片功能不受影响。
 
 **双击后闪退，机器装有游戏加速器/覆盖层软件（游戏加加/GamePP 等）**
 本工程已内置两道防线（512 MB 主线程栈 + `hookguard.rs` 的 IPC 对象遮蔽）。

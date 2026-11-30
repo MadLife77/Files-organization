@@ -33,108 +33,48 @@ function readRange(p, offset, length) {
 }
 
 // ---- 视频分析（与 src-tauri/src/video.rs 同一行为，用于无 Tauri 的浏览器迭代） ----
-function locateFfmpeg() {
-  if (process.env.FFMPEG_PATH && fs.existsSync(process.env.FFMPEG_PATH)) return process.env.FFMPEG_PATH;
-  return null;
+// 不依赖 ffmpeg：宽高/时长取自 Windows Shell 属性（PowerShell 读
+// System.Video.FrameWidth/FrameHeight/Duration），封面同理由 Shell 缩略图。
+// 浏览器里跑 devserver 时没有 Rust，所以这里用 PowerShell 走同一套 Shell API。
+function shJson(script) {
+  const r = spawnSync('powershell.exe', ['-NoProfile','-NonInteractive','-Command',script], {
+    timeout: 20000, windowsHide: true, maxBuffer: 8 * 1024 * 1024,
+  });
+  if (r.status !== 0 || !r.stdout) return null;
+  try { return JSON.parse(r.stdout.toString().trim()); } catch (e) { return null; }
 }
-function runFfmpeg(ff, args, timeoutMs = 30000) {
-  const r = spawnSync(ff, args, { timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, windowsHide: true });
-  return { ok: r.status === 0, out: r.stdout || Buffer.alloc(0), err: (r.stderr || '').toString() };
-}
-function parseProbe(stderr) {
-  let duration = 0, bitrate = 0, w = 0, h = 0;
-  for (const line of stderr.split(/\r?\n/)) {
-    const di = line.indexOf('Duration:');
-    if (di >= 0 && duration === 0) {
-      const ts = line.slice(di + 9).split(',')[0].trim();
-      const parts = ts.split(':').map(Number);
-      if (parts.length === 3 && parts.every(Number.isFinite)) duration = parts[0] * 3600 + parts[1] * 60 + parts[2];
-    }
-    const bi = line.indexOf('bitrate:');
-    if (bi >= 0 && bitrate === 0) {
-      const seg = line.slice(bi + 8).trim();
-      const n = parseFloat(seg);
-      if (Number.isFinite(n) && seg.includes('kb/s')) bitrate = Math.round(n * 1000);
-    }
-    if (w === 0) {
-      const vi = line.indexOf('Video:');
-      if (vi >= 0) {
-        for (const tok of line.slice(vi).split(/[\s,\[\]]+/)) {
-          const m = tok.match(/^(\d{2,5})x(\d{2,5})$/);
-          if (m && +m[1] >= 16 && +m[2] >= 16) { w = +m[1]; h = +m[2]; break; }
-        }
-      }
-    }
-  }
-  return { duration, bitrate, w, h };
-}
-function dhashHex_unused(g) {
-  let out = '';
-  for (let c = 0; c < 8; c++) {
-    let e = 0;
-    for (let t = 0; t < 8; t++) e = (e << 1) | (g[c * 9 + t] > g[c * 9 + t + 1] ? 1 : 0);
-    out += e.toString(16).padStart(2, '0');
-  }
-  return out;
-}
-function poolGray(src, sw, sh, dw, dh) {
-  const acc = new Array(dw * dh).fill(0);
-  const cnt = new Array(dw * dh).fill(0);
-  for (let sy = 0; sy < sh; sy++) {
-    const dy = (sy * dh / sh) | 0;
-    for (let sx = 0; sx < sw; sx++) {
-      const dx = (sx * dw / sw) | 0;
-      acc[dy * dw + dx] += src[sy * sw + sx];
-      cnt[dy * dw + dx]++;
-    }
-  }
-  return acc.map((a, i) => a / cnt[i]);
-}
-function laplacianVariance(gray, side) {
-  let c = 0, e = 0, t = 0;
-  for (let s = 1; s < side - 1; s++) for (let o = 1; o < side - 1; o++) {
-    const l = s * side + o;
-    const hv = gray[l - side] + gray[l + side] + gray[l - 1] + gray[l + 1] - 4 * gray[l];
-    c += hv; e += hv * hv; t++;
-  }
-  return e / t - (c / t) * (c / t);
+function shellMediaInfo(abs) {
+  const q = abs.replace(/'/g, "''");
+  const out = shJson(
+    "$p=" + "'" + q + "';" +
+    "$s=New-Object -ComObject Shell.Application;" +
+    "$f=$s.Namespace((Split-Path $p));" +
+    "$i=$f.ParseName((Split-Path $p -Leaf));" +
+    "function G($n){for($k=0;$k -lt 320;$k++){if($f.GetDetailsOf($null,$k) -eq $n){return $f.GetDetailsOf($i,$k)}}return ''}" +
+    "$w=G('Frame width');$h=G('Frame height');$d=G('Length');" +
+    "[pscustomobject]@{w=$w;h=$h;d=$d}|ConvertTo-Json -Compress"
+  );
+  if (!out) return null;
+  const num = (v) => { const m = String(v || '').match(/(\d+)/); return m ? +m[1] : 0; };
+  // Length 形如 "00:00:03"，也可能带中文单位；抓第一段数字串即可
+  let dur = 0;
+  const t = String(out.d || '').match(/(\d+):(\d+):(\d+)/);
+  if (t) dur = +t[1] * 3600 + +t[2] * 60 + +t[3];
+  return { w: num(out.w), h: num(out.h), duration: dur };
 }
 function analyzeVideoNode(p) {
-  const ff = locateFfmpeg();
-  if (!ff) return { decode_failed: true, error: 'no-ffmpeg' };
   const abs = path.resolve(p);
   if (!fs.existsSync(abs)) return { decode_failed: true, error: 'not-a-file' };
-  // SHA-256 流式
   const hasher = crypto.createHash('sha256');
   hasher.update(fs.readFileSync(abs));
   const sha = hasher.digest('hex');
-  const probe = runFfmpeg(ff, ['-hide_banner', '-i', abs], 15000);
-  const { duration, bitrate, w, h } = parseProbe(probe.err);
-  const N = 6;
-  const positions = duration > 0.2
-    ? Array.from({ length: N }, (_, i) => ((i + 1) / (N + 1)) * duration)
-    : [0.5];
-  const vars = [];
-  let firstErr = null;
-  positions.forEach((t, idx) => {
-    const ts = t.toFixed(3);
-    // 32×32 采样帧原用于视频相似度判定，该功能已移除，只保留 128×128 清晰度帧
-    if (idx === 1 || idx === 2 || idx === 3) {
-      const g2 = runFfmpeg(ff, ['-hide_banner', '-loglevel', 'error', '-ss', ts, '-i', abs, '-frames:v', '1', '-vf', 'scale=128:128:flags=bicubic,format=gray', '-f', 'rawvideo', '-pix_fmt', 'gray', '-']);
-      if (g2.ok && g2.out.length >= 128 * 128) vars.push(laplacianVariance(g2.out, 128));
-      else if (!firstErr) firstErr = 'blur-frame-missing';
-    }
-  });
-  vars.sort((a, b) => a - b);
-  const blur = vars.length ? vars[vars.length >> 1] : -1;
-  let thumb_b64 = '';
-  if (w > 0 && h > 0) {
-    const r = Math.min(1, 256 / Math.max(w, h));
-    const ow = Math.max(1, Math.round(w * r)), oh = Math.max(1, Math.round(h * r));
-    const jt = runFfmpeg(ff, ['-hide_banner', '-loglevel', 'error', '-ss', (positions[0] || 0).toFixed(3), '-i', abs, '-frames:v', '1', '-vf', `scale=${ow}:${oh}`, '-q:v', '5', '-f', 'mjpeg', '-']);
-    if (jt.ok && jt.out.length) thumb_b64 = jt.out.toString('base64');
-  }
-  return { sha, width: w, height: h, duration, bitrate, blur, thumb_b64, decode_failed: vars.length === 0, error: firstErr };
+  const mi = shellMediaInfo(abs) || { w: 0, h: 0, duration: 0 };
+  const decode_failed = !(mi.w > 0 && mi.h > 0);
+  return {
+    sha, width: mi.w, height: mi.h, duration: mi.duration, bitrate: 0,
+    blur: -1, decode_failed,
+    error: decode_failed ? 'meta-unavailable' : null,
+  };
 }
 
 const commands = {
@@ -201,6 +141,12 @@ const commands = {
   },
   analyze_video({ path: p }) {
     return analyzeVideoNode(p);
+  },
+  // 封面：真机由 Rust 侧 shellmedia::cover_jpeg（Windows Shell）出图。
+  // devserver 只用于浏览器里迭代界面，没有 Shell 缩略图通路，
+  // 返回空让前端显示占位图——不影响界面验证，也不引入 ffmpeg。
+  video_thumb() {
+    return Buffer.alloc(0);
   },
   open_with_default({ path: p }) {
     log('open_with_default（开发模式仅记录）:', p);
