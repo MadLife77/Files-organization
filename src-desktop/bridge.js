@@ -633,54 +633,23 @@
     }
   })();
 
-  // ---------------- 顶栏自动收起：唤出箭头 ----------------
+  // ---------------- 顶栏自动收起：唤出箭头 + 胶囊隐藏 ----------------
   /*
-   * 胶囊模式 3 秒无悬停会把 header 收起来（React 里控制）。
-   * 收起后需要一个可点的箭头把人唤回来。
+   * 胶囊模式 3 秒无悬停会把 header 收起来（React 里控制 padding）。
+   * 收起后需要在原位置留一个可点的箭头把人唤回来。
    *
-   * 设计要点：
-   *   - 箭头是 bridge 插进 body 的独立 <button>，不碰 React 树。
-   *   - 显隐用内联样式，避免与站点 Tailwind 优先级打架。
-   *   - 胶囊的淡出必须靠 CSS（header 收到 py-0 但胶囊按钮仍溢出），
-   *     这里注入 .pud-pill-hidden .pud-pill 的位移淡出规则。
-   *   - 箭头本身不要外轮廓（截图反馈），focus 时也不画 outline。
+   * 两个要点：
+   *   - 箭头是 bridge 插进 body 的独立 <button>，不碰 React 树；
+   *     显隐用内联样式，避免与站点 Tailwind 优先级打架。
+   *   - 胶囊本体必须**彻底消失**：header 虽然 py-0 + overflow-hidden，
+   *     但过渡中途胶囊仍可能露一点，而且 flex 子元素位移后仍占布局高度。
+   *     所以收起时同时给胶囊 position:absolute（脱离布局）+ 位移淡出，
+   *     并用内联样式写（Tailwind 的 opacity-100 会盖过普通选择器）。
    */
   (function () {
     var ARROW_ID = 'pud-pill-reveal';
     var arrow = null;
-
-    var CSS = [
-      // 收起时把胶囊本体位移淡出（header 有 overflow-hidden 兜底，
-      // 但过渡中途仍可能露一点，所以两者一起用）
-      '.pud-pill-header.pud-pill-hidden .pud-pill{',
-      '  transform:translateY(-140%) scale(.96);',
-      '  opacity:0;',
-      '}',
-      '.pud-pill{',
-      '  transition:transform .3s ease,opacity .25s ease;',
-      '}',
-      // 箭头：不要外轮廓
-      '#pud-pill-reveal{',
-      '  outline:none;',
-      '  border:none;',
-      '  -webkit-appearance:none;',
-      '  appearance:none;',
-      '}',
-      '#pud-pill-reveal:focus,',
-      '#pud-pill-reveal:focus-visible,',
-      '#pud-pill-reveal:active{',
-      '  outline:none;',
-      '}',
-    ].join('\n');
-
-    function installCss() {
-      var old = document.getElementById('pud-autohide-css');
-      if (old) old.remove();
-      var el = document.createElement('style');
-      el.id = 'pud-autohide-css';
-      el.textContent = CSS;
-      document.head.appendChild(el);
-    }
+    var pillSaved = null;   // 保存胶囊原始内联样式，恢复时还原
 
     function makeArrow() {
       if (document.getElementById(ARROW_ID)) { arrow = document.getElementById(ARROW_ID); return; }
@@ -692,7 +661,7 @@
       el.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" ' +
         'fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
         '<polyline points="6 9 12 15 18 9"></polyline></svg>';
-      // 内联样式：默认隐藏；无边框无轮廓
+      // 内联样式：默认隐藏；无边框无外轮廓
       el.style.cssText = [
         'position:fixed', 'top:0', 'left:50%', 'transform:translateX(-50%)',
         'width:38px', 'height:22px', 'border:0', 'outline:none',
@@ -719,42 +688,42 @@
       arrow = el;
     }
 
-    // 直接写胶囊的内联样式：Tailwind 的 opacity-100 会盖过普通 CSS 选择器，
-    // 只有内联样式（或 !important）能稳定压住它。
-    var pillPrev = null;
-
     function sync() {
       if (!arrow) makeArrow();
       var h = document.querySelector('header.pud-pill-header');
       var on = !!h && h.classList.contains('pud-pill-hidden');
 
-      // 箭头
+      // ① 箭头显隐
       arrow.style.opacity = on ? '1' : '0';
       arrow.style.pointerEvents = on ? 'auto' : 'none';
 
-      // 胶囊本体：收起时脱离布局（不能只位移——flex 子元素位移后仍占高度）
+      // ② 胶囊彻底隐藏：脱离布局 + 位移淡出
       var pill = h ? h.querySelector('.pud-pill') : null;
       if (pill) {
         if (on) {
-          if (pillPrev === null) {
-            pillPrev = { tf: pill.style.transform, op: pill.style.opacity, pos: pill.style.position };
+          if (pillSaved === null) {
+            pillSaved = {
+              position: pill.style.position,
+              transform: pill.style.transform,
+              opacity: pill.style.opacity,
+              pointerEvents: pill.style.pointerEvents,
+            };
           }
           pill.style.position = 'absolute';
           pill.style.transform = 'translateY(-140%) scale(.96)';
           pill.style.opacity = '0';
           pill.style.pointerEvents = 'none';
-        } else if (pillPrev) {
-          pill.style.position = pillPrev.pos;
-          pill.style.transform = pillPrev.tf;
-          pill.style.opacity = pillPrev.op;
-          pill.style.pointerEvents = '';
-          pillPrev = null;
+        } else if (pillSaved !== null) {
+          pill.style.position = pillSaved.position;
+          pill.style.transform = pillSaved.transform;
+          pill.style.opacity = pillSaved.opacity;
+          pill.style.pointerEvents = pillSaved.pointerEvents;
+          pillSaved = null;
         }
       }
     }
 
     function boot() {
-      installCss();
       makeArrow();
       sync();
       if (typeof MutationObserver === 'function') {

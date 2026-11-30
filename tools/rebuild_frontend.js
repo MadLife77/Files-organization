@@ -83,7 +83,7 @@ const PHASE_B = [
 //     index-CfLTES7r.js 与 photo-organizer-DfUVYpOH.js 因同一条补丁改宣传文案而变化。
 const EXPECTED_SHA = {
   'index-CfLTES7r.js': '935846a1b8ae2fcbddff4aee68801c9f22edbfe619e577026218c1bf3a40e853',
-  'index-Rt5cYZTs.js': '1c86b106f66c4c2cc539b40cbc9e0e880a0b6e844c22a637648654052e4ee10d',
+  'index-Rt5cYZTs.js': 'f98e87fc24f548a04472983be171a07691fa93a1c2c7814b9d883b72a4ff9565',
   'ToolPageWrapper-9hNFy47P.js': '899a35d84136491add599f67e76fcc35376857d0d2a622e42c93eea36c3d5ebf',
   'photo-organizer-DfUVYpOH.js': '24d8a976642c21263c28865588ae540e9845bdbe9181a20537b05f36375d4dd5',
 };
@@ -507,6 +507,32 @@ function applyPatches() {
 // 校验
 // ---------------------------------------------------------------------------
 
+/*
+ * 语法自检：补丁把字符串拼错时会产出语法错误的 JS，
+ * 而 Tauri 只会在运行时白屏（ErrorBoundary 显示 "Loading... / Reload"），
+ * 极难排查。这里在构建期就用 node --check 拦下来。
+ */
+function syntaxCheck() {
+  const { execFileSync } = require('child_process');
+  const os = require('os');
+  const files = ['index-CfLTES7r.js', 'index-Rt5cYZTs.js', 'ToolPageWrapper-9hNFy47P.js'];
+  for (const name of files) {
+    const f = path.join(ASSETS, name);
+    if (!fs.existsSync(f)) continue;
+    const tmp = path.join(os.tmpdir(), 'pud-syntax-' + name + '.mjs');
+    fs.copyFileSync(f, tmp);
+    try {
+      execFileSync(process.execPath, ['--check', tmp], { stdio: 'pipe' });
+      log('   \u2713 \u8bed\u6cd5 ' + name);
+    } catch (e) {
+      const msg = (e.stderr || e.stdout || '').toString().slice(0, 400);
+      throw new Error('\u8bed\u6cd5\u68c0\u67e5\u5931\u8d25\uff1a' + name + '\n' + msg);
+    } finally {
+      try { fs.unlinkSync(tmp); } catch {}
+    }
+  }
+}
+
 function verify() {
   log('校验产物指纹');
   let ok = true;
@@ -571,7 +597,8 @@ async function main() {
     log('① 从 rebuilt 归档还原');
     if (!restoreRebuiltFromCache()) { console.error('✗ 还原失败'); process.exit(1); }
     log('');
-    const ok = verify();
+    syntaxCheck();
+  const ok = verify();
     process.exit(ok ? 0 : 1);
   }
 
@@ -656,6 +683,7 @@ async function main() {
   applyPatches();
 
   log('');
+  syntaxCheck();
   const ok = verify();
 
   log('');

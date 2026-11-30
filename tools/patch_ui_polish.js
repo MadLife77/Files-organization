@@ -155,7 +155,7 @@ function patchTool(file) {
 
   const NEW =
     'x.map(r=>t.jsxs("div",{className:"relative group inline-flex",children:[' +
-      't.jsxs("button",{onClick:()=>vt(r),className:"px-3 py-1.5 pr-6 rounded-lg border border-gray-300 dark:border-gray-600 text-sm text-gray-700 dark:text-gray-200 hover:bg-white dark:hover:bg-gray-800",children:["📁 ",r.name]}),' +
+      't.jsxs("button",{onClick:()=>vt(r),className:"px-3 py-1.5 pr-6 rounded-lg bg-white/70 dark:bg-gray-800/60 text-sm text-gray-700 dark:text-gray-200 hover:bg-white dark:hover:bg-gray-800 transition-colors",children:["📁 ",r.name]}),' +
       't.jsx("button",{onClick:l=>{l.stopPropagation(),l.preventDefault(),vo(r.name),g(l2=>l2.filter(u=>u.name!==r.name))},title:e("po.removeRecent"),"aria-label":e("po.removeRecent"),className:"absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-gray-500/70 text-white text-[10px] leading-none flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-red-500 transition",children:"✕"})' +
     ']},r.name))';
 
