@@ -70,9 +70,9 @@ jobs:
           name: frontend
           path: frontend/
 
+      # 用 stable 而非固定旧版本：依赖链中已有 crate 要求 edition2024
+      # （crypto-common 0.2.2），Rust 1.85 以下无法解析，会直接报错退出。
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: '1.77'          # 与 Cargo.toml 的 rust-version 一致
 
       - uses: Swatinem/rust-cache@v2
         with:
