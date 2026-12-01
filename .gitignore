@@ -87,3 +87,6 @@ EBWebView/
 
 # 日志
 *.log
+
+# MSYS 伪设备映射（非真实文件）
+CON
