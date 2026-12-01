@@ -1,4 +1,4 @@
-# 图片/视频整理 · Windows 桌面版
+# File-organization · 图片/视频整理桌面版
 
 把 [pudone! 在线工具](https://pudone.com/zh/photo-organizer) 的整理能力完整搬到 Windows 桌面的程序：
 **双击 `.exe` 即可运行，全部功能离线可用**。图片与视频的重复/相似/模糊/大文件检测都在本机完成；
@@ -80,7 +80,7 @@ node tools/rebuild_frontend.js --offline
 
 # 2. 构建（无需任何外部依赖；视频封面/元数据走 Windows Shell）
 cd src-tauri && CARGO_TARGET_DIR=target-final cargo build --release
-# → src-tauri/target-final/release/pudone-photo-organizer.exe
+# → src-tauri/target-final/release/File-organization.exe
 ```
 
 完整依赖版本、校验值、devserver、测试与排错：**[BUILD.md](BUILD.md)**。
@@ -90,7 +90,7 @@ cd src-tauri && CARGO_TARGET_DIR=target-final cargo build --release
 ## 目录结构
 
 ```
-pudone-photo-organizer/
+File-organization/
 ├── src-tauri/                   # Rust 工程
 │   ├── Cargo.toml / Cargo.lock / build.rs / tauri.conf.json
 │   ├── .cargo/config.toml       # 主线程栈 512 MB

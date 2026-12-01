@@ -1,6 +1,6 @@
-// pudone 在线照片整理 — Windows 桌面复刻
+// File-organization — 图片/视频整理 Windows 桌面版
 // ------------------------------------------------------------------
-// 前端：pudone.com 照片整理页面原样离线镜像（frontend/ 目录，由
+// 前端：站点页面原样离线镜像（frontend/ 目录，由
 //       tauri-build 打包进二进制），界面与在线版完全一致。
 // 桥接：frontend/bridge.js 在应用脚本前加载，把 File System Access
 //       API 替换为对下方 command 的调用。

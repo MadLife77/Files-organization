@@ -232,7 +232,7 @@ node tools/rebuild_frontend.js --offline
 cd src-tauri
 cargo test --release      # 可选
 CARGO_TARGET_DIR=target-final cargo build --release
-# → src-tauri/target-final/release/pudone-photo-organizer.exe
+# → src-tauri/target-final/release/File-organization.exe
 ```
 
 `tauri.conf.json` 中 `bundle.active = false`（不生成安装器），exe 为单文件，可任意改名或

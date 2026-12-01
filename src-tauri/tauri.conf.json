@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "pudone-photo-organizer",
+  "productName": "File-organization",
   "version": "1.0.0",
   "identifier": "local.photo-organizer.pudone",
   "build": {
@@ -15,6 +15,9 @@
   },
   "bundle": {
     "active": false,
-    "icon": ["icons/icon.ico"]
-  }
+    "icon": [
+      "icons/icon.ico"
+    ]
+  },
+  "mainBinaryName": "File-organization"
 }
