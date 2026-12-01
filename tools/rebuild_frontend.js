@@ -82,10 +82,10 @@ const PHASE_B = [
 //     patch_remove_backup（移除备份管理 + 详情缩略图 + 重复视频组入口）而变化。
 //     index-CfLTES7r.js 与 photo-organizer-DfUVYpOH.js 因同一条补丁改宣传文案而变化。
 const EXPECTED_SHA = {
-  'index-CfLTES7r.js': '91be54e72b7a8fd6a21b36cede7934b729a1e1a60e1ecd9cb6225a2361ab968e',
-  'index-Rt5cYZTs.js': '8d06b36bf1eab316b1100270601dbf7d7dbdcbc34e136723bbbff32fb7e989bf',
+  'index-CfLTES7r.js': 'becf2835b219669a5c8e0b62cf73f337d14c50d0a6779bd4280aa7876ba30434',
+  'index-Rt5cYZTs.js': '86590f36111ffccdbf1b48428e7a17238207c7842f841f20811514fe222e8385',
   'ToolPageWrapper-9hNFy47P.js': '899a35d84136491add599f67e76fcc35376857d0d2a622e42c93eea36c3d5ebf',
-  'photo-organizer-DfUVYpOH.js': '24d8a976642c21263c28865588ae540e9845bdbe9181a20537b05f36375d4dd5',
+  'photo-organizer-DfUVYpOH.js': '97fcac04fcd71f0dd9a3cbd9c0e45466a4a80a6dfb2a43cd0665d86cb09559fb',
 };
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
@@ -501,6 +501,9 @@ function applyPatches() {
 
   log('   阶段 L：胶囊默认 + 5 秒无悬停自动收起');
   runTool('patch_ui_autohide.js', [entry, tool]);
+
+  log('   阶段 M：全局文案统一为「图片/视频整理」');
+  runTool('patch_brand.js', []);
 }
 
 // ---------------------------------------------------------------------------

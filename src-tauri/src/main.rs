@@ -454,7 +454,7 @@ fn main() {
             // 双击运行时的标准位置）；沙箱/自动化测试环境下可指向可写目录。
             let url = tauri::WebviewUrl::App("/zh/photo-organizer/index.html".into());
             let mut builder = tauri::WebviewWindowBuilder::new(app, "main", url)
-                .title("照片整理")
+                .title("图片/视频整理")
                 .inner_size(1280.0, 840.0)
                 .min_inner_size(900.0, 600.0)
                 .center();
