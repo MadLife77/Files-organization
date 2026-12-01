@@ -1,7 +1,7 @@
 [package]
-name = "file-organization"
+name = "files-organization"
 version = "1.0.0"
-description = "File-organization：图片/视频整理桌面版（Rust + Tauri）"
+description = "Files-organization：图片/视频整理桌面版（Rust + Tauri）"
 authors = ["MadLife77"]
 edition = "2021"
 rust-version = "1.77"
@@ -18,7 +18,7 @@ base64 = "0.22"
 sha2 = "0.10"
 
 [[bin]]
-name = "File-organization"
+name = "Files-organization"
 path = "src/main.rs"
 
 [profile.release]

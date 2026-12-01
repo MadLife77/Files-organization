@@ -1085,7 +1085,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "file-organization"
+name = "files-organization"
 version = "1.0.0"
 dependencies = [
  "base64 0.22.1",

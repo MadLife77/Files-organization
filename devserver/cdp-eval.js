@@ -1,4 +1,4 @@
-/* 对运行中的 File-organization.exe（WebView2 远程调试端口）执行页面内表达式。
+/* 对运行中的 Files-organization.exe（WebView2 远程调试端口）执行页面内表达式。
  * 用法: node cdp-eval.js <port> "<js 表达式>"
  * 依赖 Node 22+ 内置 WebSocket / fetch。返回 JSON 字符串化的求值结果。 */
 const port = process.argv[2] || 9223;
