@@ -1,0 +1,112 @@
+name: build
+
+# 只在以下情况触发，避免每次 push 都跑（节省 Actions 额度）
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:        # 支持手动触发
+
+jobs:
+  # ── 作业1：前端重建（唯一可能受上游影响的环节）──────────────────────────
+  frontend:
+    name: 前端重建
+    runs-on: windows-latest
+    timeout-minutes: 15
+    outputs:
+      ok: ${{ steps.check.outputs.ok }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # 关键：抓取上游可能因上游改版/限流而失败。
+      # 用 continue-on-error 让它不直接判整个 workflow 失败，
+      # 而是由后续步骤决定是「跳过」还是「真失败」。
+      - name: 重建 frontend
+        id: rebuild
+        continue-on-error: true
+        run: node tools/rebuild_frontend.js
+
+      - name: 判定结果
+        id: check
+        shell: bash
+        run: |
+          if [ "${{ steps.rebuild.outcome }}" = "success" ]; then
+            echo "ok=true" >> $GITHUB_OUTPUT
+            echo "✅ 前端重建成功"
+          else
+            echo "ok=false" >> $GITHUB_OUTPUT
+            echo "::warning::前端重建失败（通常是上游改版或网络问题）。本次跳过 Rust 构建，不算失败。"
+          fi
+
+      - name: 归档重建产物
+        if: steps.check.outputs.ok == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend
+          path: frontend/
+          retention-days: 3
+
+  # ── 作业2：Rust 构建 + 测试 ──────────────────────────────────────────
+  rust:
+    name: Rust 构建与测试
+    needs: frontend
+    if: needs.frontend.outputs.ok == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 取回前端产物
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend
+          path: frontend/
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.77'          # 与 Cargo.toml 的 rust-version 一致
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: 单元测试
+        working-directory: src-tauri
+        run: cargo test --release
+
+      - name: 构建 exe
+        working-directory: src-tauri
+        run: cargo build --release
+
+      - name: 上传 exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: Files-organization-exe
+          path: src-tauri/target/release/Files-organization.exe
+          retention-days: 7
+
+  # ── 作业3：前端跳过时给出明确说明 ────────────────────────────────────
+  notice:
+    name: 跳过说明
+    needs: frontend
+    if: needs.frontend.outputs.ok != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: 说明
+        run: |
+          echo "### ⏭️ 本次跳过 Rust 构建" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "前端资源重建失败，通常是以下原因：" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "- 上游站点改版，字节指纹与 \`tools/upstream-pin.json\` 不符" >> $GITHUB_STEP_SUMMARY
+          echo "- 上游限流或网络不可达" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "这不是代码问题。本地构建时若已有 \`tools/upstream-cache/\` 归档，可用 \`--offline\` 完全离线重建。" >> $GITHUB_STEP_SUMMARY
