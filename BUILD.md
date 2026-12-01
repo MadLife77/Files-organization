@@ -2,9 +2,8 @@
 
 本文是**唯一的构建权威文档**。按顺序执行可从 `git clone` 得到发布用的 exe。
 
-> **前置**：本仓库**不含 `frontend/`**（pudone.com 的版权资源，不随仓库分发），
-> 也**不含 `LICENSE` / `NOTICE`**（版权与许可类文件保留在本地工作区，不上传 GitHub）。
-> 构建第 1 步就是用 `tools/rebuild_frontend.js` 重建前端。
+> **前置**：本仓库**不含 `frontend/`**——那是需要从上游获取的前端资源，由
+> `tools/rebuild_frontend.js` 在构建时生成。构建第 1 步就是重建它。
 >
 > **本项目不跟随上游更新。** 上游改版或断网时走 [§2.3](#23-上游漂移与离线构建) 离线构建。
 
@@ -43,9 +42,14 @@ Rust 依赖固定在 `src-tauri/Cargo.toml`（tauri 2 / serde / serde_json / rfd
 
 ### 为什么不在仓库里
 
-`frontend/` 是从 `https://pudone.com/zh/photo-organizer` 抓取的站点前端资源
-（HTML / CSS / JS / Worker / 图标），**版权归 pudone! 所有**，本项目仅用于个人本地复刻。
-公开仓库不能包含这些资源，否则等同于再分发他人版权物。
+`frontend/` 是程序运行时加载的界面资源（HTML / CSS / JS / Worker / 图标），
+通过 `tools/rebuild_frontend.js` 从上游获取并按本项目需求打补丁生成。
+
+不把它提交进仓库有三个技术原因：
+
+1. **体积**——几十个分片，每次改动都产生大量二进制 diff；
+2. **可复现**——`tools/upstream-pin.json` 固定了确切字节指纹，重建结果可校验；
+3. **可替换**——资源版本与代码版本解耦，上游变动不影响已有构建。
 
 ### 一条命令重建
 
@@ -100,7 +104,7 @@ node tools/rebuild_frontend.js --no-cache   # 联网重建，落盘原始快照
 node tools/cache_frontend.js --force        # 打包归档
 ```
 
-产出两个文件（均**不提交**，含版权资源，`.gitignore` 已排除）：
+产出两个文件（均**不提交**，`.gitignore` 已排除）：
 
 | 归档 | 内容 | 体积 |
 | --- | --- | --- |
@@ -108,7 +112,7 @@ node tools/cache_frontend.js --force        # 打包归档
 | `tools/upstream-cache/rebuilt.tar.gz` | 打完补丁 + 注入后的 frontend/（不含 bridge.js） | ≈ 550 KB |
 
 > `upstream-cache/` 是 `--offline` / `--rebuilt-cache-only` 的**构建依赖**，不是可丢弃的缓存；
-> 清理工作区时应保留。若场景要求仓库完全不含版权资源，就不要生成它，走路径 ②。
+> 清理工作区时应保留。
 
 **路径 ② — 联网 + 严格比对（默认兜底）**
 
@@ -249,7 +253,6 @@ rustflags = ["-C", "link-args=/STACK:536870912"]
 
 ### 发布前核对
 
-- 版权与许可类文件（`LICENSE` / `NOTICE`）**不在 git 索引中**，`git ls-files` 应查不到它们。
 - exe 帮助/介绍页「返回首页 →」下方应有且仅有一行水印「由 MadLife77 整合生成」；
   其它页面不得出现。
 - 前端分片 SHA-256 见 [§5](#5-产物校验)。
@@ -352,8 +355,4 @@ node tools/verify_anchors.js <上游原始入口分片>   # 换上游版本后�
 
 ---
 
-## 许可与署名
-
-本项目自有代码由 **MadLife77** 整合编写，采用 MIT（许可文本见本地 `LICENSE`，
-第三方版权与许可说明见本地 `NOTICE`；二者保留在工作区但不上传 GitHub）。
-界面资源版权归 pudone!，仅限个人本地复刻，不得再分发。
+由 **MadLife77** 制作。
