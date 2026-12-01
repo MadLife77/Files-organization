@@ -22,6 +22,11 @@
  *   扫描模块（po.scanning / po.rescan / po.scanningEmpty 等）一律不碰。
  *
  * 幂等：每处都是「旧串在才替换」，重复跑不会叠加。
+ *
+ * 阶段 M 另负责作者水印（见 patchWatermark）：
+ *   只在「帮助/介绍页」（Bk 组件，/guide 路由）的 hero 尾部、
+ *   灰色小字 tagline 下方另起一行加一行小字「由 MadLife77 整合生成」。
+ *   这是 exe 里**唯一**允许出现作者水印的位置。
  */
 'use strict';
 const fs = require('fs');
@@ -91,6 +96,40 @@ function patchHtml() {
   if (!touched) console.log('     HTML 无需改动');
 }
 
+// ---------------------------------------------------------------------------
+// 作者水印：只在「帮助/介绍页」hero 尾部、灰色小字 tagline 下方加一行
+// ---------------------------------------------------------------------------
+/*
+ * 截图里的「返回首页 →」按钮 + 灰色小字「100% 免费 · 无需注册 · 隐私友好」
+ * 是 /guide 路由渲染的 Bk 组件（SEO 落地页），不是静态 HTML。
+ *
+ * 做法：在 tagline 那个 <p> 后面追加一个同款式的兄弟 <p>。
+ *   - 复用**完全相同**的 className（text-xs text-gray-400 dark:text-gray-500），
+ *     不改任何已有元素的样式/类名/结构 → 不改变现有布局与样式；
+ *   - 父级 header 已有 space-y-5，兄弟节点之间自动获得一致的间距；
+ *   - 命中次数必须恰好 1，避免误伤别处同款 <p>。
+ *
+ * 这是 exe 里唯一插入作者水印的位置；其它页面/组件一律不碰。
+ */
+const WATERMARK = '由 MadLife77 整合生成';
+function patchWatermark() {
+  const rel = 'frontend/assets/index-CfLTES7r.js';
+  const f = path.join(process.cwd(), rel);
+  if (!fs.existsSync(f)) { console.log('     skip 水印（入口分片不存在）'); return; }
+  let s = fs.readFileSync(f, 'utf8');
+
+  // 已打过水印就跳过（幂等）
+  if (s.indexOf(WATERMARK) >= 0) { console.log('     水印已存在，跳过'); return; }
+
+  const from = 'u.jsx("p",{className:"text-xs text-gray-400 dark:text-gray-500",children:c("seo.tagline")})';
+  const to = from + ',u.jsx("p",{className:"text-xs text-gray-400 dark:text-gray-500",children:"' + WATERMARK + '"})';
+  const n = s.split(from).length - 1;
+  if (n !== 1) throw new Error(`[水印] 期望命中 1 次，实际 ${n} 次`);
+  s = s.replace(from, to);
+  fs.writeFileSync(f, s, 'utf8');
+  console.log(`OK   帮助页水印「${WATERMARK}」（仅此一处）`);
+}
+
 function patchAssets() {
   for (const [rel, from, to, label, allowMulti] of EDITS) {
     const f = path.join(process.cwd(), rel);
@@ -135,6 +174,7 @@ function audit() {
 function main() {
   patchHtml();
   patchAssets();
+  patchWatermark();
   const left = audit();
   if (left.length) {
     console.log(`\n仍残留「${OLD}」${left.length} 处：`);

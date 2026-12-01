@@ -82,7 +82,7 @@ const PHASE_B = [
 //     patch_remove_backup（移除备份管理 + 详情缩略图 + 重复视频组入口）而变化。
 //     index-CfLTES7r.js 与 photo-organizer-DfUVYpOH.js 因同一条补丁改宣传文案而变化。
 const EXPECTED_SHA = {
-  'index-CfLTES7r.js': 'becf2835b219669a5c8e0b62cf73f337d14c50d0a6779bd4280aa7876ba30434',
+  'index-CfLTES7r.js': 'f92e5033113721a45fca62e4d22cd1e03dd11fdbbc200280e27b941ab7ad095d',
   'index-Rt5cYZTs.js': '86590f36111ffccdbf1b48428e7a17238207c7842f841f20811514fe222e8385',
   'ToolPageWrapper-9hNFy47P.js': '899a35d84136491add599f67e76fcc35376857d0d2a622e42c93eea36c3d5ebf',
   'photo-organizer-DfUVYpOH.js': '97fcac04fcd71f0dd9a3cbd9c0e45466a4a80a6dfb2a43cd0665d86cb09559fb',
