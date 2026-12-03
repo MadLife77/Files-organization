@@ -444,25 +444,116 @@ fn open_with_default(path: String) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
-// 按「当前视图顺序」预览
+// 按「当前视图顺序」预览：镜像目录 + 复用同一个查看器窗口
 // ---------------------------------------------------------------------------
 /*
- * 问题：看图软件（照片查看器 / Honeyview / PotPlayer 等）只接受**单个文件**，
- * 翻上一张/下一张时按该文件**所在文件夹**的排序自行遍历。
- * 于是预览顺序 = 资源管理器里该目录的文件顺序，
- * 而不是界面里「分组 + 组内排序」的可见顺序。
+ * 两个独立的问题，必须一起解决：
  *
- * 解法：把当前视图的可见列表按顺序做成一个临时镜像目录，
- * 用硬链接（同卷零拷贝）命名成 000001_原名、000002_原名…，
- * 再打开镜像目录里对应的那一个。看图软件在那个目录里翻页，
- * 顺序就等于文件名顺序，也就等于视图顺序。
+ * 1) 顺序不对。
+ *    看图软件（照片查看器 / Honeyview / PotPlayer 等）只接受**单个文件**，
+ *    翻上一张/下一张时按该文件**所在文件夹**的排序自行遍历。
+ *    于是预览顺序 = 资源管理器里该目录的文件顺序，
+ *    而不是界面里「分组 + 组内排序」的可见顺序。
+ *    解法：把当前视图的可见列表按顺序做成临时镜像目录，
+ *    用硬链接（同卷零拷贝）命名成 000001_原名、000002_原名…，
+ *    顺序就等于文件名顺序，也就等于视图顺序。
+ *
+ * 2) 每次预览都新开一个窗口。
+ *    ShellExecute 每次都是一次全新的「打开」请求，看图软件是否复用窗口
+ *    完全由它自己决定（GuoheView、照片查看器都会新开一个）。
+ *    解法：记住我们启动的那个窗口，再次预览同一视图的另一张时
+ *    不再启动进程，而是给那个窗口发翻页按键，让它在原地翻过去。
+ *
+ * 为什么镜像目录按「顺序指纹」命名而不是固定一个：
+ * 固定目录名意味着切换视图时要先删旧链接，而看图软件正打开着那些文件，
+ * 删除会失败并留下半删状态，翻页就会错乱。用指纹目录，
+ * 同一视图重复预览零重建，切换视图也只是换一个目录。
  *
  * 为什么用硬链接而不是复制：几十 GB 的相册复制一份不可接受；
  * 硬链接只增加目录项，不占额外空间，且看图软件读到的仍是原文件内容。
  * 跨卷时硬链接会失败，此时退回复制（保证功能可用，代价是空间）。
  */
+
+/// 镜像文件名：序号前缀 + 原文件名。序号决定看图软件的翻页顺序。
+fn mirror_name(i: usize, src: &Path, width: usize) -> String {
+    let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let stem = src.file_stem().and_then(|e| e.to_str()).unwrap_or("file");
+    let raw = if ext.is_empty() {
+        format!("{:0width$}_{}", i + 1, stem, width = width)
+    } else {
+        format!("{:0width$}_{}.{}", i + 1, stem, ext, width = width)
+    };
+    // 文件名里不允许出现的字符替换掉
+    raw.chars()
+        .map(|c| if r#"<>:"/\|?*"#.contains(c) { '_' } else { c })
+        .collect()
+}
+
+/// 建立（或复用）镜像目录，返回目录与「顺序 → 文件名」的映射。
+fn build_mirror(order: &[String]) -> std::io::Result<(std::path::PathBuf, Vec<String>)> {
+    let base = std::env::temp_dir().join("pudone-preview");
+    std::fs::create_dir_all(&base)?;
+
+    // 顺序指纹：同一份顺序必然得到同一个目录，不必重建
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for p in order {
+        for b in p.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        h ^= 0xff;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let dir = base.join(format!("{:016x}", h));
+    std::fs::create_dir_all(&dir)?;
+
+    let width = order.len().to_string().len().max(6);
+    let mut names = Vec::with_capacity(order.len());
+    for (i, p) in order.iter().enumerate() {
+        let src = Path::new(p);
+        let name = mirror_name(i, src, width);
+        let dst = dir.join(&name);
+        // 已存在就跳过：重复预览同一视图不该反复建链接
+        if !dst.is_file() && src.is_file() {
+            if std::fs::hard_link(src, &dst).is_err() {
+                let _ = std::fs::copy(src, &dst);   // 跨卷等情况退回复制
+            }
+        }
+        names.push(name);
+    }
+
+    // 顺手清理一天前的旧镜像目录（best effort：看图软件占用的会删不掉，留着即可）
+    if let Ok(rd) = std::fs::read_dir(&base) {
+        let now = std::time::SystemTime::now();
+        for e in rd.flatten() {
+            if e.path() == dir {
+                continue;
+            }
+            let old = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| now.duration_since(t).ok())
+                .map(|d| d.as_secs() > 86_400)
+                .unwrap_or(false);
+            if old {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
+
+    Ok((dir, names))
+}
+
 #[tauri::command]
-fn open_in_view(path: String, order: Vec<String>) -> Result<(), String> {
+async fn open_in_view(path: String, order: Vec<String>) -> Result<(), String> {
+    // 翻页要等窗口响应，属于阻塞工作，放到阻塞线程池，避免卡住 IPC
+    tauri::async_runtime::spawn_blocking(move || open_in_view_impl(path, order))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn open_in_view_impl(path: String, order: Vec<String>) -> Result<(), String> {
     if order.is_empty() {
         return open_with_default(path);
     }
@@ -470,42 +561,232 @@ fn open_in_view(path: String, order: Vec<String>) -> Result<(), String> {
         Some(i) => i,
         None => return open_with_default(path),   // 不在列表里，退回原行为
     };
+    let (dir, names) = match build_mirror(&order) {
+        Ok(v) => v,
+        Err(_) => return open_with_default(path),
+    };
+    if names.is_empty() || idx >= names.len() {
+        return open_with_default(path);
+    }
 
-    // 镜像目录：每次预览重建，避免残留上一次视图的旧链接
-    let base = std::env::temp_dir().join("pudone-preview");
-    let _ = std::fs::remove_dir_all(&base);
-    std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
-
-    let width = order.len().to_string().len().max(6);
-    let mut target: Option<std::path::PathBuf> = None;
-
-    for (i, p) in order.iter().enumerate() {
-        let src = Path::new(p);
-        if !src.is_file() {
-            continue;   // 视图里可能有已失效的条目，跳过
+    #[cfg(windows)]
+    {
+        // 同一个视图：已开着的窗口直接翻过去，不新开
+        if preview_win::reuse(&dir, idx, &names) {
+            return Ok(());
         }
-        let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("");
-        let stem = src.file_stem().and_then(|e| e.to_str()).unwrap_or("file");
-        // 前缀序号决定看图软件的翻页顺序；原名保留便于识别
-        let name = format!("{:0width$}_{}.{}", i + 1, stem, ext, width = width);
-        // 文件名里不允许出现的字符替换掉
-        let safe: String = name
-            .chars()
-            .map(|c| if r#"<>:"/\|?*"#.contains(c) { '_' } else { c })
-            .collect();
-        let dst = base.join(&safe);
-
-        if std::fs::hard_link(src, &dst).is_err() {
-            let _ = std::fs::copy(src, &dst);   // 跨卷等情况退回复制
+        let target = dir.join(&names[idx]).to_string_lossy().into_owned();
+        let r = open_with_default(target.clone());
+        if r.is_ok() {
+            preview_win::track(&target, &dir);
         }
-        if i == idx {
-            target = Some(dst);
+        return r;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = &names;
+        open_with_default(dir.join(&names[idx]).to_string_lossy().into_owned())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Windows：记住预览窗口，并在其中翻页
+// ---------------------------------------------------------------------------
+/*
+ * 看图软件没有 IPC/CLI，唯一的控制通道是窗口消息。
+ * 实测 GuoheView 接受 PostMessage(WM_KEYDOWN, VK_RIGHT) 且不需要焦点，
+ * 所以翻页不需要抢用户的前台窗口。
+ *
+ * ponytail: 这里靠「标题里含镜像文件名」判断当前显示的是哪一张，
+ * 靠方向键/翻页键翻页。少数不把文件名写进标题、也不接受这两个键的
+ * 看图软件会翻不动，此时退回「关掉旧窗口 + 新开一个」，
+ * 至少保证同一时刻只有一个预览窗口。要更强就等对应软件提供 IPC。
+ */
+#[cfg(windows)]
+mod preview_win {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    const VK_PRIOR: u32 = 0x21; // PageUp
+    const VK_NEXT: u32 = 0x22; // PageDown
+    const VK_LEFT: u32 = 0x25;
+    const VK_RIGHT: u32 = 0x27;
+    const WM_KEYDOWN: u32 = 0x0100;
+    const WM_KEYUP: u32 = 0x0101;
+    const WM_CLOSE: u32 = 0x0010;
+    const SW_RESTORE: i32 = 9;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn IsWindow(hwnd: isize) -> i32;
+        fn IsWindowVisible(hwnd: isize) -> i32;
+        fn GetWindowTextW(hwnd: isize, buf: *mut u16, n: i32) -> i32;
+        fn PostMessageW(hwnd: isize, msg: u32, w: usize, l: isize) -> i32;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+        fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+        fn EnumWindows(cb: extern "system" fn(isize, isize) -> i32, l: isize) -> i32;
+    }
+
+    struct Tracked {
+        hwnd: isize,
+        dir: PathBuf,
+    }
+
+    static STATE: Mutex<Option<Tracked>> = Mutex::new(None);
+
+    fn title(hwnd: isize) -> String {
+        let mut buf = [0u16; 512];
+        let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+        if n <= 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..n as usize])
+    }
+
+    /// 标题 → 当前显示的是第几张。先按完整镜像名匹配，再退回「去掉序号前缀」的匹配。
+    fn index_of(title: &str, names: &[String]) -> Option<usize> {
+        if let Some(i) = names.iter().position(|n| title.contains(n.as_str())) {
+            return Some(i);
+        }
+        names.iter().position(|n| {
+            n.split_once('_')
+                .map(|(_, rest)| rest.len() > 2 && title.contains(rest))
+                .unwrap_or(false)
+        })
+    }
+
+    fn send_key(hwnd: isize, vk: u32) {
+        // lParam：WM_KEYUP 的 bit30/31 置位表示「抬起」，看图软件按这个区分按下与抬起
+        const KEYUP_LPARAM: isize = 0xC000_0001u32 as i32 as isize;
+        unsafe {
+            PostMessageW(hwnd, WM_KEYDOWN, vk as usize, 0x0001_0001);
+            PostMessageW(hwnd, WM_KEYUP, vk as usize, KEYUP_LPARAM);
         }
     }
 
-    match target {
-        Some(t) => open_with_default(t.to_string_lossy().into_owned()),
-        None => open_with_default(path),
+    fn foreground(hwnd: isize) {
+        unsafe {
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+        }
+    }
+
+    /// 按一次键，等标题跟上来。返回翻到了第几张；没动返回 None。
+    /// 必须一次一按：实测连发会丢键（发 3 次只前进 2 张）。
+    fn press_and_wait(hwnd: isize, key: u32, cur: usize, names: &[String]) -> Option<usize> {
+        send_key(hwnd, key);
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(25));
+            if let Some(c) = index_of(&title(hwnd), names) {
+                if c != cur {
+                    return Some(c);
+                }
+            }
+        }
+        None
+    }
+
+    /// 在窗口里从 from 翻到 to。成功返回 true。
+    fn step_to(hwnd: isize, mut cur: usize, to: usize, names: &[String]) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut mode = 0; // 0=方向键 1=翻页键 2=抢焦点后方向键
+        while cur != to {
+            if Instant::now() > deadline {
+                return false;
+            }
+            if mode == 2 {
+                foreground(hwnd);
+            }
+            let forward = to > cur;
+            let key = match (forward, mode) {
+                (true, 0) | (true, 2) => VK_RIGHT,
+                (false, 0) | (false, 2) => VK_LEFT,
+                (true, _) => VK_NEXT,
+                (false, _) => VK_PRIOR,
+            };
+            match press_and_wait(hwnd, key, cur, names) {
+                Some(c) => cur = c,
+                None => {
+                    // 这套方式推不动，换下一种；三种都无效就放弃
+                    mode += 1;
+                    if mode > 2 {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// 已有预览窗口且是同一视图 → 在原地翻到目标那张。
+    pub fn reuse(dir: &Path, idx: usize, names: &[String]) -> bool {
+        let mut g = STATE.lock().unwrap();
+        let (hwnd, same_dir) = match g.as_ref() {
+            Some(t) => (t.hwnd, t.dir == dir),
+            None => return false,
+        };
+        if unsafe { IsWindow(hwnd) } == 0 {
+            *g = None;
+            return false;
+        }
+        if !same_dir {
+            // 换视图：文件集合变了，原地翻不到。关掉旧的，交给调用方新开一个，
+            // 保证同一时刻只有一个预览窗口。
+            unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+            *g = None;
+            return false;
+        }
+        let ok = match index_of(&title(hwnd), names) {
+            Some(c) if c == idx => true,
+            Some(c) => step_to(hwnd, c, idx, names),
+            None => false, // 认不出当前是哪张，不敢乱翻
+        };
+        if ok {
+            foreground(hwnd);
+        } else {
+            // 翻不动就关掉，让调用方在目标那张重新开一个，
+            // 否则每次预览都会多留一个窗口。
+            unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+            *g = None;
+        }
+        ok
+    }
+
+    fn top_windows() -> Vec<isize> {
+        extern "system" fn cb(hwnd: isize, l: isize) -> i32 {
+            unsafe {
+                if IsWindowVisible(hwnd) != 0 {
+                    (*(l as *mut Vec<isize>)).push(hwnd);
+                }
+            }
+            1
+        }
+        let mut out: Vec<isize> = Vec::new();
+        unsafe { EnumWindows(cb, &mut out as *mut Vec<isize> as isize) };
+        out
+    }
+
+    /// 启动后把「刚出现的、标题里含该文件名」的窗口记下来。
+    /// 放后台线程：找窗口要等进程起来，不该卡住命令返回。
+    pub fn track(file: &str, dir: &Path) {
+        let name = match Path::new(file).file_name() {
+            Some(n) => n.to_string_lossy().into_owned(),
+            None => return,
+        };
+        let dir = dir.to_path_buf();
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_millis(5_000);
+            while Instant::now() < deadline {
+                for h in top_windows() {
+                    if title(h).contains(&name) {
+                        *STATE.lock().unwrap() = Some(Tracked { hwnd: h, dir });
+                        return;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(120));
+            }
+        });
     }
 }
 
@@ -661,38 +942,48 @@ mod tests {
         for n in ["a", "b", "c"] {
             fs::write(d.join(format!("{}.jpg", n)), b"x").unwrap();
         }
-        let order = vec![
-            d.join("c.jpg").to_string_lossy().into_owned(),
-            d.join("a.jpg").to_string_lossy().into_owned(),
-            d.join("b.jpg").to_string_lossy().into_owned(),
-        ];
+        let order: Vec<String> = ["c", "a", "b"]
+            .iter()
+            .map(|n| d.join(format!("{}.jpg", n)).to_string_lossy().into_owned())
+            .collect();
 
-        let base = std::env::temp_dir().join("pudone-preview-test");
-        let _ = fs::remove_dir_all(&base);
-        fs::create_dir_all(&base).unwrap();
-
-        let mut made = Vec::new();
-        for (i, p) in order.iter().enumerate() {
-            let src = Path::new(p);
-            let name = format!("{:06}_{}", i + 1, src.file_name().unwrap().to_string_lossy());
-            let dst = base.join(&name);
-            if fs::hard_link(src, &dst).is_err() {
-                fs::copy(src, &dst).unwrap();
-            }
-            made.push(name);
-        }
-
-        // 按文件名排序后，顺序应与视图顺序一致（c, a, b），而不是 a, b, c
-        made.sort();
+        let made: Vec<String> = order
+            .iter()
+            .enumerate()
+            .map(|(i, p)| mirror_name(i, Path::new(p), 6))
+            .collect();
         assert_eq!(made, vec![
             "000001_c.jpg".to_string(),
             "000002_a.jpg".to_string(),
             "000003_b.jpg".to_string(),
         ]);
-        // 硬链接内容与原文件一致
-        assert_eq!(fs::read(base.join("000002_a.jpg")).unwrap(), b"x");
 
-        let _ = fs::remove_dir_all(&base);
+        // 按文件名排序后，顺序应与视图顺序一致（c, a, b），而不是 a, b, c
+        let mut sorted = made.clone();
+        sorted.sort();
+        assert_eq!(sorted, made);
+
+        // 真正建一次镜像：硬链接可用时零拷贝，内容与原文件一致
+        let (dir, names) = build_mirror(&order).unwrap();
+        assert_eq!(names, made);
+        for (i, p) in order.iter().enumerate() {
+            assert_eq!(fs::read(dir.join(&names[i])).unwrap(), fs::read(p).unwrap());
+        }
+        // 同一份顺序再建一次不重复创建，映射保持一致
+        let (dir2, names2) = build_mirror(&order).unwrap();
+        assert_eq!(dir, dir2);
+        assert_eq!(names, names2);
+
+        let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// 文件名里 Windows 不允许的字符必须被替换，否则建链接直接失败。
+    #[test]
+    fn mirror_name_sanitizes_illegal_chars() {
+        let n = mirror_name(0, Path::new(r"x\a:b*c?.jpg"), 6);
+        assert_eq!(n, "000001_a_b_c_.jpg");
+        // 没有扩展名时不该留下孤零零的点
+        assert_eq!(mirror_name(1, Path::new("noext"), 6), "000002_noext");
     }
 }

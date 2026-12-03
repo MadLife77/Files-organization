@@ -427,12 +427,13 @@
   /*
    * order：当前视图的可见顺序（分组顺序 + 组内排序）。
    * 看图软件只会按「文件所在目录」的顺序翻页，所以必须把顺序一并交给 Rust，
-   * 由它建一个按序号命名的临时镜像目录，再打开其中对应的那一个。
+   * 由它建一个按序号命名的临时镜像目录，再打开其中对应的那一个；
+   * 同一个视图再预览另一张时，Rust 会复用已开的窗口并在里面翻过去。
    * 不传 order 时退回原来的单文件打开行为。
    */
   window.__pudOpen = {
     open: function (path, order) {
-      if (Array.isArray(order) && order.length > 1) {
+      if (Array.isArray(order) && order.length) {
         return call('open_in_view', { path: path, order: order })
           .catch(function () { return call('open_with_default', { path: path }); });
       }

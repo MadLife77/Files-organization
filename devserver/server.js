@@ -151,6 +151,12 @@ const commands = {
   open_with_default({ path: p }) {
     log('open_with_default（开发模式仅记录）:', p);
     return { ok: true };
+  },
+  // 真机由 Rust 建镜像目录并按视图顺序打开/复用查看器窗口。
+  // devserver 只验证界面，没有窗口控制能力，仅记录调用。
+  open_in_view({ path: p, order }) {
+    log('open_in_view（开发模式仅记录）:', p, 'order=' + (order ? order.length : 0));
+    return { ok: true };
   }
 };
 
