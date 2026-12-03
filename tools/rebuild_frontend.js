@@ -83,7 +83,7 @@ const PHASE_B = [
 //     index-CfLTES7r.js 与 photo-organizer-DfUVYpOH.js 因同一条补丁改宣传文案而变化。
 const EXPECTED_SHA = {
   'index-CfLTES7r.js': 'f92e5033113721a45fca62e4d22cd1e03dd11fdbbc200280e27b941ab7ad095d',
-  'index-Rt5cYZTs.js': '86590f36111ffccdbf1b48428e7a17238207c7842f841f20811514fe222e8385',
+  'index-Rt5cYZTs.js': 'a490453279e91a49b97eca52009df1041369344461cdb27645de3f27fe077946',
   'ToolPageWrapper-9hNFy47P.js': '899a35d84136491add599f67e76fcc35376857d0d2a622e42c93eea36c3d5ebf',
   'photo-organizer-DfUVYpOH.js': '97fcac04fcd71f0dd9a3cbd9c0e45466a4a80a6dfb2a43cd0665d86cb09559fb',
 };

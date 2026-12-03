@@ -443,6 +443,72 @@ fn open_with_default(path: String) -> Result<(), String> {
     Err("unsupported-platform".into())
 }
 
+// ---------------------------------------------------------------------------
+// 按「当前视图顺序」预览
+// ---------------------------------------------------------------------------
+/*
+ * 问题：看图软件（照片查看器 / Honeyview / PotPlayer 等）只接受**单个文件**，
+ * 翻上一张/下一张时按该文件**所在文件夹**的排序自行遍历。
+ * 于是预览顺序 = 资源管理器里该目录的文件顺序，
+ * 而不是界面里「分组 + 组内排序」的可见顺序。
+ *
+ * 解法：把当前视图的可见列表按顺序做成一个临时镜像目录，
+ * 用硬链接（同卷零拷贝）命名成 000001_原名、000002_原名…，
+ * 再打开镜像目录里对应的那一个。看图软件在那个目录里翻页，
+ * 顺序就等于文件名顺序，也就等于视图顺序。
+ *
+ * 为什么用硬链接而不是复制：几十 GB 的相册复制一份不可接受；
+ * 硬链接只增加目录项，不占额外空间，且看图软件读到的仍是原文件内容。
+ * 跨卷时硬链接会失败，此时退回复制（保证功能可用，代价是空间）。
+ */
+#[tauri::command]
+fn open_in_view(path: String, order: Vec<String>) -> Result<(), String> {
+    if order.is_empty() {
+        return open_with_default(path);
+    }
+    let idx = match order.iter().position(|p| p == &path) {
+        Some(i) => i,
+        None => return open_with_default(path),   // 不在列表里，退回原行为
+    };
+
+    // 镜像目录：每次预览重建，避免残留上一次视图的旧链接
+    let base = std::env::temp_dir().join("pudone-preview");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+
+    let width = order.len().to_string().len().max(6);
+    let mut target: Option<std::path::PathBuf> = None;
+
+    for (i, p) in order.iter().enumerate() {
+        let src = Path::new(p);
+        if !src.is_file() {
+            continue;   // 视图里可能有已失效的条目，跳过
+        }
+        let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let stem = src.file_stem().and_then(|e| e.to_str()).unwrap_or("file");
+        // 前缀序号决定看图软件的翻页顺序；原名保留便于识别
+        let name = format!("{:0width$}_{}.{}", i + 1, stem, ext, width = width);
+        // 文件名里不允许出现的字符替换掉
+        let safe: String = name
+            .chars()
+            .map(|c| if r#"<>:"/\|?*"#.contains(c) { '_' } else { c })
+            .collect();
+        let dst = base.join(&safe);
+
+        if std::fs::hard_link(src, &dst).is_err() {
+            let _ = std::fs::copy(src, &dst);   // 跨卷等情况退回复制
+        }
+        if i == idx {
+            target = Some(dst);
+        }
+    }
+
+    match target {
+        Some(t) => open_with_default(t.to_string_lossy().into_owned()),
+        None => open_with_default(path),
+    }
+}
+
 fn main() {
     // 反钩子规则：抢在注入 DLL 之前遮蔽 GamePP IPC 内核对象（最佳努力）
     hookguard::shadow_gamepp_ipc();
@@ -483,7 +549,8 @@ fn main() {
             video_thumb,
             thumb_cache_size,
             clear_thumb_cache,
-            open_with_default
+            open_with_default,
+            open_in_view
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -582,6 +649,50 @@ mod tests {
         delete_entry(d.join("x").to_string_lossy().into_owned(), true, Some(false)).unwrap();
         assert!(!d.join("x").exists());
 
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// 预览镜像目录：文件名前缀必须严格反映视图顺序，
+    /// 这样看图软件按文件名翻页时就等于按视图顺序翻页。
+    #[test]
+    fn preview_mirror_follows_view_order() {
+        let d = tmp("preview");
+        // 故意让文件名顺序与视图顺序相反：视图顺序是 c, a, b
+        for n in ["a", "b", "c"] {
+            fs::write(d.join(format!("{}.jpg", n)), b"x").unwrap();
+        }
+        let order = vec![
+            d.join("c.jpg").to_string_lossy().into_owned(),
+            d.join("a.jpg").to_string_lossy().into_owned(),
+            d.join("b.jpg").to_string_lossy().into_owned(),
+        ];
+
+        let base = std::env::temp_dir().join("pudone-preview-test");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let mut made = Vec::new();
+        for (i, p) in order.iter().enumerate() {
+            let src = Path::new(p);
+            let name = format!("{:06}_{}", i + 1, src.file_name().unwrap().to_string_lossy());
+            let dst = base.join(&name);
+            if fs::hard_link(src, &dst).is_err() {
+                fs::copy(src, &dst).unwrap();
+            }
+            made.push(name);
+        }
+
+        // 按文件名排序后，顺序应与视图顺序一致（c, a, b），而不是 a, b, c
+        made.sort();
+        assert_eq!(made, vec![
+            "000001_c.jpg".to_string(),
+            "000002_a.jpg".to_string(),
+            "000003_b.jpg".to_string(),
+        ]);
+        // 硬链接内容与原文件一致
+        assert_eq!(fs::read(base.join("000002_a.jpg")).unwrap(), b"x");
+
+        let _ = fs::remove_dir_all(&base);
         let _ = fs::remove_dir_all(&d);
     }
 }

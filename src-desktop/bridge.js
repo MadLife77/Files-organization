@@ -424,8 +424,18 @@
   } catch (e) { /* 忽略 */ }
 
   // ---------------- 用系统默认应用打开（与资源管理器双击一致） ----------------
+  /*
+   * order：当前视图的可见顺序（分组顺序 + 组内排序）。
+   * 看图软件只会按「文件所在目录」的顺序翻页，所以必须把顺序一并交给 Rust，
+   * 由它建一个按序号命名的临时镜像目录，再打开其中对应的那一个。
+   * 不传 order 时退回原来的单文件打开行为。
+   */
   window.__pudOpen = {
-    open: function (path) {
+    open: function (path, order) {
+      if (Array.isArray(order) && order.length > 1) {
+        return call('open_in_view', { path: path, order: order })
+          .catch(function () { return call('open_with_default', { path: path }); });
+      }
       return call('open_with_default', { path: path });
     }
   };
