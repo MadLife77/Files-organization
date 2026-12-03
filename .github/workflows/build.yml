@@ -1,6 +1,5 @@
 name: build
 
-# 只在以下情况触发，避免每次 push 都跑（节省 Actions 额度）
 on:
   push:
     branches: [main]
@@ -9,16 +8,13 @@ on:
       - '**/*.md'
   pull_request:
     branches: [main]
-  workflow_dispatch:        # 支持手动触发
+  workflow_dispatch:
 
 jobs:
-  # ── 作业1：前端重建（唯一可能受上游影响的环节）──────────────────────────
-  frontend:
-    name: 前端重建
+  build:
+    name: 构建
     runs-on: windows-latest
-    timeout-minutes: 15
-    outputs:
-      ok: ${{ steps.check.outputs.ok }}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -26,87 +22,54 @@ jobs:
         with:
           node-version: '22'
 
-      # 关键：抓取上游可能因上游改版/限流而失败。
-      # 用 continue-on-error 让它不直接判整个 workflow 失败，
-      # 而是由后续步骤决定是「跳过」还是「真失败」。
+      # 抓取上游可能因上游改版/限流而失败。
+      # continue-on-error 让它不直接判失败，后续步骤按 outcome 分流。
       - name: 重建 frontend
         id: rebuild
         continue-on-error: true
         run: node tools/rebuild_frontend.js
 
-      - name: 判定结果
-        id: check
-        shell: bash
-        run: |
-          if [ "${{ steps.rebuild.outcome }}" = "success" ]; then
-            echo "ok=true" >> $GITHUB_OUTPUT
-            echo "✅ 前端重建成功"
-          else
-            echo "ok=false" >> $GITHUB_OUTPUT
-            echo "::warning::前端重建失败（通常是上游改版或网络问题）。本次跳过 Rust 构建，不算失败。"
-          fi
+      # ── 以下仅在重建成功时执行 ──────────────────────────────────
+      - name: 安装 Rust
+        if: steps.rebuild.outcome == 'success'
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: 归档重建产物
-        if: steps.check.outputs.ok == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: frontend
-          path: frontend/
-          retention-days: 3
-
-  # ── 作业2：Rust 构建 + 测试 ──────────────────────────────────────────
-  rust:
-    name: Rust 构建与测试
-    needs: frontend
-    if: needs.frontend.outputs.ok == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: 取回前端产物
-        uses: actions/download-artifact@v4
-        with:
-          name: frontend
-          path: frontend/
-
-      # 用 stable 而非固定旧版本：依赖链中已有 crate 要求 edition2024
-      # （crypto-common 0.2.2），Rust 1.85 以下无法解析，会直接报错退出。
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
+      - name: 缓存 Cargo
+        if: steps.rebuild.outcome == 'success'
+        uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
 
       - name: 单元测试
+        if: steps.rebuild.outcome == 'success'
         working-directory: src-tauri
         run: cargo test --release
 
       - name: 构建 exe
+        if: steps.rebuild.outcome == 'success'
         working-directory: src-tauri
         run: cargo build --release
 
       - name: 上传 exe
+        if: steps.rebuild.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: Files-organization-exe
           path: src-tauri/target/release/Files-organization.exe
           retention-days: 7
 
-  # ── 作业3：前端跳过时给出明确说明 ────────────────────────────────────
-  notice:
-    name: 跳过说明
-    needs: frontend
-    if: needs.frontend.outputs.ok != 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - name: 说明
+      # ── 重建失败时给出说明，不让 workflow 变红 ──────────────────
+      - name: 跳过说明
+        if: steps.rebuild.outcome != 'success'
+        shell: bash
         run: |
-          echo "### ⏭️ 本次跳过 Rust 构建" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "前端资源重建失败，通常是以下原因：" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "- 上游站点改版，字节指纹与 \`tools/upstream-pin.json\` 不符" >> $GITHUB_STEP_SUMMARY
-          echo "- 上游限流或网络不可达" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "这不是代码问题。本地构建时若已有 \`tools/upstream-cache/\` 归档，可用 \`--offline\` 完全离线重建。" >> $GITHUB_STEP_SUMMARY
+          {
+            echo "### ⏭️ 本次跳过 Rust 构建"
+            echo ""
+            echo "前端资源重建失败，通常是以下原因："
+            echo ""
+            echo "- 上游站点改版，字节指纹与 \`tools/upstream-pin.json\` 不符"
+            echo "- 上游限流或网络不可达"
+            echo ""
+            echo "这不是代码问题。本地构建时若已有 \`tools/upstream-cache/\` 归档，可用 \`--offline\` 完全离线重建。"
+          } >> $GITHUB_STEP_SUMMARY

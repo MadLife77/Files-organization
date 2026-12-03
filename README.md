@@ -60,7 +60,7 @@
 
 | 文件 | 说明 | 适用场景 |
 | --- | --- | --- |
-| `Files-organization-v1.0-win64.zip` | 压缩包，解压后运行 | **推荐**，避免杀软误报 |
+| `Files-organization-v1.1-win64.zip` | 压缩包，解压后运行 | **推荐**，避免杀软误报 |
 | `Files-organization.exe` | 单文件，直接运行 | 已有解压目录时 |
 
 解压后**双击 `Files-organization.exe`** 即可，无需安装、无需配置。
