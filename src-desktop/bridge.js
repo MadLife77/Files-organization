@@ -130,9 +130,16 @@
   function makeLazyFile(path, name, size, mtime) {
     var type = mimeOf(name);
     var real = null;
+    var raw = null;
+    // 只读一次字节：arrayBuffer/text/bytes 直接基于同一份 Uint8Array，
+    // 不再为每次读取额外构造 File 再复制一遍（扫描整读是热路径）。
+    function loadRaw() {
+      if (!raw) raw = call('read_file', { path: path }).then(toU8);
+      return raw;
+    }
     function load() {
       if (!real) {
-        real = call('read_file', { path: path }).then(toU8).then(function (u8) {
+        real = loadRaw().then(function (u8) {
           return new File([u8], name, { type: type, lastModified: mtime });
         });
       }
@@ -146,7 +153,15 @@
         if (prop === 'type') return type;
         if (prop === '__poPath') return path;
         if (prop === 'arrayBuffer' || prop === 'text' || prop === 'bytes') {
-          return function () { return load().then(function (f) { return f[prop](); }); };
+          return function () {
+            return loadRaw().then(function (u8) {
+              if (prop === 'arrayBuffer') {
+                return u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+              }
+              if (prop === 'text') return new TextDecoder().decode(u8);
+              return u8.slice();
+            });
+          };
         }
         if (prop === 'stream') {
           return function () { return load().then(function (f) { return f.stream(); }); };
@@ -446,8 +461,8 @@
   // 由 Rust 侧 analyze_video 完成：SHA-256 + 容器元数据。
   // 缩略图不在扫描阶段生成，见下方 thumb()。
   window.__pudVideo = {
-    analyze: function (path) {
-      return call('analyze_video', { path: path }).then(function (r) {
+    analyze: function (path, needSha) {
+      return call('analyze_video', { path: path, needSha: needSha !== false }).then(function (r) {
         if (!r) throw new Error('analyze_video: empty result');
         // 登记绝对路径，供按需缩略图反查（data-pid 是相对路径）
         try { if (window.__pudRegisterAbs) window.__pudRegisterAbs(path); } catch (e) {}
@@ -630,10 +645,19 @@
       }
     }
 
+    var scanRaf = 0;
+    function scheduleScan() {
+      if (scanRaf) return;
+      if (typeof requestAnimationFrame === 'function') {
+        scanRaf = requestAnimationFrame(function () { scanRaf = 0; scan(); });
+      } else {
+        scanRaf = setTimeout(function () { scanRaf = 0; scan(); }, 16);
+      }
+    }
     function boot() {
       scan();
       if (typeof MutationObserver === 'function') {
-        var mo = new MutationObserver(function () { scan(); });
+        var mo = new MutationObserver(scheduleScan);
         mo.observe(document.body, { childList: true, subtree: true });
       }
     }

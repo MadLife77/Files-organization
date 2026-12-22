@@ -76,16 +76,19 @@ const PHASE_B = [
   'patch_round10a.js',
 ];
 
-// 打完全部补丁后三个主分片应有的 SHA-256
+// 打完全部补丁后主分片应有的 SHA-256
 // 注：index-Rt5cYZTs.js 因 patch_trash（目录改名）/ patch_timeline（时间轴含视频）/
 //     patch_remove_vsim（移除相似视频）/ patch_remove_vblur（移除视频模糊）/
-//     patch_remove_backup（移除备份管理 + 详情缩略图 + 重复视频组入口）而变化。
+//     patch_remove_backup（移除备份管理 + 详情缩略图 + 重复视频组入口）/
+//     patch_scan_perf（SHA 体积预筛 + 单次读盘 EXIF + 缓存批量落盘）而变化。
 //     index-CfLTES7r.js 与 photo-organizer-DfUVYpOH.js 因同一条补丁改宣传文案而变化。
+//     worker-7Giz_yFW.js 随 patch_scan_perf 的 needSha 开关而变化。
 const EXPECTED_SHA = {
   'index-CfLTES7r.js': 'f92e5033113721a45fca62e4d22cd1e03dd11fdbbc200280e27b941ab7ad095d',
-  'index-Rt5cYZTs.js': 'a490453279e91a49b97eca52009df1041369344461cdb27645de3f27fe077946',
+  'index-Rt5cYZTs.js': 'c1fa56e2742601d1000cacdf278ca2e2baa52a2f12379296da9f4535a969240d',
   'ToolPageWrapper-9hNFy47P.js': '899a35d84136491add599f67e76fcc35376857d0d2a622e42c93eea36c3d5ebf',
   'photo-organizer-DfUVYpOH.js': '97fcac04fcd71f0dd9a3cbd9c0e45466a4a80a6dfb2a43cd0665d86cb09559fb',
+  'worker-7Giz_yFW.js': 'b24e8e983c91ba5eed42ec6a09474a5190a53f946e4a178b191079bdb8b4c264',
 };
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
@@ -454,9 +457,10 @@ function applyPatches() {
   const entry = path.join(ASSETS, 'index-CfLTES7r.js');
   const tool = path.join(ASSETS, 'index-Rt5cYZTs.js');
   const wrapper = path.join(ASSETS, 'ToolPageWrapper-9hNFy47P.js');
+  const worker = path.join(ASSETS, 'worker-7Giz_yFW.js');
 
   // 每次都从原始状态重打：用 RAW_DIR 里的未打补丁副本覆盖回去
-  for (const f of [entry, tool, wrapper]) {
+  for (const f of [entry, tool, wrapper, worker]) {
     const raw = path.join(RAW_DIR, path.basename(f));
     if (!fs.existsSync(raw)) throw new Error(
       `缺少上游原始分片 ${path.basename(raw)}。请先跑（不要用 --skip-fetch）：\n` +
@@ -504,6 +508,9 @@ function applyPatches() {
 
   log('   阶段 M：全局文案统一为「图片/视频整理」');
   runTool('patch_brand.js', []);
+
+  log('   阶段 N：扫描性能（SHA 体积预筛 / 单次读盘 EXIF / 缓存批量落盘）');
+  runTool('patch_scan_perf.js', [tool, worker]);
 }
 
 // ---------------------------------------------------------------------------
@@ -518,7 +525,7 @@ function applyPatches() {
 function syntaxCheck() {
   const { execFileSync } = require('child_process');
   const os = require('os');
-  const files = ['index-CfLTES7r.js', 'index-Rt5cYZTs.js', 'ToolPageWrapper-9hNFy47P.js'];
+  const files = ['index-CfLTES7r.js', 'index-Rt5cYZTs.js', 'ToolPageWrapper-9hNFy47P.js', 'worker-7Giz_yFW.js'];
   for (const name of files) {
     const f = path.join(ASSETS, name);
     if (!fs.existsSync(f)) continue;

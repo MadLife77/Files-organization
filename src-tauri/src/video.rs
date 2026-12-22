@@ -30,23 +30,31 @@ pub struct VideoAnalysis {
     pub error: Option<String>,
 }
 
-pub fn analyze(path: &str) -> Result<VideoAnalysis, String> {
+/// `need_sha = false`：调用方按「同类型 + 同体积」已确认该文件不可能有字节重复项，
+/// 跳过整文件 SHA-256（返回空串表示未计算）。元数据/封面仍按原逻辑读取。
+pub fn analyze_with(path: &str, need_sha: bool) -> Result<VideoAnalysis, String> {
     if !std::path::Path::new(path).is_file() {
         return Err("not-a-file".into());
     }
 
-    // SHA-256 流式计算（大文件不占内存）。精确重复检测不依赖任何解码器。
-    let mut hasher = Sha256::new();
+    // 仍打开一次文件以保持原有「不可读即报错」的语义。
     let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = f.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
+
+    // SHA-256 流式计算（大文件不占内存）。精确重复检测不依赖任何解码器。
+    let sha = if need_sha {
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
         }
-        hasher.update(&buf[..n]);
-    }
-    let sha = format!("{:x}", hasher.finalize());
+        format!("{:x}", hasher.finalize())
+    } else {
+        String::new()
+    };
 
     // 元数据全部来自 Windows Shell 属性系统。
     let shell = shellmedia::media_info(path);
@@ -159,7 +167,7 @@ fn thumb_cache_key(path: &str, size: u64, mtime_ms: i64) -> String {
 ///
 /// 只在 UI 需要显示某个视频时调用，扫描阶段不触发。
 /// 命中磁盘缓存直接返回，二次打开同一文件夹接近零成本。
-pub async fn video_thumb(path: String) -> Result<Vec<u8>, String> {
+pub fn video_thumb(path: String) -> Result<Vec<u8>, String> {
     let md = std::fs::metadata(&path).map_err(|e| e.to_string())?;
     let size = md.len();
     let mtime_ms = md
@@ -213,6 +221,20 @@ mod tests {
 
     #[test]
     fn analyze_missing_file_errors() {
-        assert!(analyze("C:\\definitely\\not\\here\\nope.mp4").is_err());
+        assert!(analyze_with("C:\\definitely\\not\\here\\nope.mp4", true).is_err());
+    }
+
+    #[test]
+    fn analyze_without_sha_skips_full_hash() {
+        let p = std::env::temp_dir().join(format!("pud-skip-sha-{}.bin", std::process::id()));
+        std::fs::write(&p, b"not a real video").unwrap();
+        let path = p.to_string_lossy().into_owned();
+        let a = analyze_with(&path, false).expect("existing file should analyze");
+        assert_eq!(a.sha, "");
+        assert_eq!(a.blur, -1.0);
+        assert_eq!(a.bitrate, 0);
+        let b = analyze_with(&path, true).expect("with hash should analyze");
+        assert_eq!(b.sha.len(), 64);
+        let _ = std::fs::remove_file(&p);
     }
 }

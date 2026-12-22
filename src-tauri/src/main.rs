@@ -93,7 +93,7 @@ async fn pick_directory() -> Option<PickedDir> {
 
 /// 列出目录直接子项。文件项附带 size/mtime（毫秒），供 bridge 构建
 /// 懒加载 File 的元数据——扫描阶段因此无需读取文件字节。
-#[tauri::command]
+#[tauri::command(async)]
 fn list_dir(path: String) -> Result<Vec<Entry>, String> {
     let mut out = Vec::new();
     for rd in std::fs::read_dir(&path).map_err(|e| e.to_string())? {
@@ -120,14 +120,14 @@ fn list_dir(path: String) -> Result<Vec<Entry>, String> {
 }
 
 /// 文件元数据；不存在时返回 null（bridge 侧抛 NotFoundError）。
-#[tauri::command]
+#[tauri::command(async)]
 fn stat_file(path: String) -> Option<FileInfo> {
     std::fs::metadata(&path)
         .ok()
         .map(|md| FileInfo { size: md.len(), mtime: mtime_ms(&md) })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn dir_exists(path: String) -> bool {
     Path::new(&path).is_dir()
 }
@@ -137,7 +137,7 @@ fn read_file_impl(path: &str) -> Result<Vec<u8>, String> {
 }
 
 /// 整文件字节（二进制 IPC 响应）。仅在应用真正需要内容时才被调用。
-#[tauri::command]
+#[tauri::command(async)]
 fn read_file(path: String) -> Result<tauri::ipc::Response, String> {
     Ok(tauri::ipc::Response::new(read_file_impl(&path)?))
 }
@@ -153,13 +153,13 @@ fn read_file_range_impl(path: &str, offset: u64, length: u64) -> Result<Vec<u8>,
 }
 
 /// 按区间读取（exifr 解析 EXIF 头部时使用，只传几十 KB）。
-#[tauri::command]
+#[tauri::command(async)]
 fn read_file_range(path: String, offset: u64, length: u64) -> Result<tauri::ipc::Response, String> {
     Ok(tauri::ipc::Response::new(read_file_range_impl(&path, offset, length)?))
 }
 
 /// 写入整文件（base64 载荷；常规备份/恢复走 copy_file，不经过此路径）。
-#[tauri::command]
+#[tauri::command(async)]
 fn write_file(path: String, data: String) -> Result<(), String> {
     use base64::Engine as _;
     let bytes = base64::engine::general_purpose::STANDARD
@@ -170,7 +170,7 @@ fn write_file(path: String, data: String) -> Result<(), String> {
 }
 
 /// createWritable 未写入任何内容时触发的截断语义。
-#[tauri::command]
+#[tauri::command(async)]
 fn truncate_file(path: String) -> Result<(), String> {
     ensure_parent(&path)?;
     std::fs::File::create(&path).map_err(|e| e.to_string())?;
@@ -180,7 +180,7 @@ fn truncate_file(path: String) -> Result<(), String> {
 /// 复制文件（自动补齐目标父目录）。Windows 上 fs::copy 使用 CopyFileW，
 /// 与站点在线版一致地保留源文件修改时间——缓存键（路径|体积|修改时间）
 /// 在「删除→恢复→重扫」后依然命中。
-#[tauri::command]
+#[tauri::command(async)]
 fn copy_file(src: String, dst: String) -> Result<(), String> {
     ensure_parent(&dst)?;
     std::fs::copy(&src, &dst).map_err(|e| e.to_string())?;
@@ -188,7 +188,7 @@ fn copy_file(src: String, dst: String) -> Result<(), String> {
 }
 
 /// FileHandle.move 的对应实现（重命名/移动）。
-#[tauri::command]
+#[tauri::command(async)]
 fn move_file(src: String, dst_dir: String, name: String) -> Result<(), String> {
     let dst = Path::new(&dst_dir).join(&name);
     if let Some(parent) = dst.parent() {
@@ -208,7 +208,7 @@ fn move_file(src: String, dst_dir: String, name: String) -> Result<(), String> {
 ///
 /// `to_trash = true` 时改为移入系统回收站（可还原），而不是永久删除。
 /// 前端统一传 true：删照片直接进回收站，误删可还原。
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_entry(path: String, recursive: bool, to_trash: Option<bool>) -> Result<(), String> {
     if to_trash.unwrap_or(false) {
         return move_to_recycle_bin(&path);
@@ -372,7 +372,7 @@ fn move_to_recycle_bin(path: &str) -> Result<(), String> {
 }
 
 /// getDirectoryHandle(name, {create:true}) 的目录创建。
-#[tauri::command]
+#[tauri::command(async)]
 fn ensure_dir(path: String) -> Result<(), String> {
     std::fs::create_dir_all(&path).map_err(|e| e.to_string())
 }
@@ -380,32 +380,37 @@ fn ensure_dir(path: String) -> Result<(), String> {
 /// 视频分析：SHA-256 + probe 元数据（不解码视频流）。
 /// 必须是 async：同步命令在主线程执行会冻结窗口。
 #[tauri::command]
-async fn analyze_video(path: String) -> Result<video::VideoAnalysis, String> {
-    video::analyze(&path)
+async fn analyze_video(path: String, need_sha: Option<bool>) -> Result<video::VideoAnalysis, String> {
+    let need = need_sha.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || video::analyze_with(&path, need))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// 视频缩略图：按需生成，带磁盘缓存（键为 路径+体积+修改时间）。
 /// 只在 UI 需要显示某个视频时调用，扫描阶段不触发。
 #[tauri::command]
 async fn video_thumb(path: String) -> Result<Vec<u8>, String> {
-    video::video_thumb(path).await
+    tauri::async_runtime::spawn_blocking(move || video::video_thumb(path))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// 视频缩略图磁盘缓存占用（字节）。
-#[tauri::command]
+#[tauri::command(async)]
 fn thumb_cache_size() -> u64 {
     video::thumb_cache_bytes()
 }
 
 /// 清空视频缩略图磁盘缓存，返回释放的字节数。
-#[tauri::command]
+#[tauri::command(async)]
 fn clear_thumb_cache() -> u64 {
     video::clear_thumb_cache()
 }
 
 /// 用系统默认应用打开文件（与资源管理器双击一致）。
 /// 先试 "open" 动词；无关联应用时改用 "openas" 弹出系统「打开方式」选择器。
-#[tauri::command]
+#[tauri::command(async)]
 fn open_with_default(path: String) -> Result<(), String> {
     if !Path::new(&path).is_file() {
         return Err("not-a-file".into());

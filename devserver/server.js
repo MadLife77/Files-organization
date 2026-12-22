@@ -62,12 +62,15 @@ function shellMediaInfo(abs) {
   if (t) dur = +t[1] * 3600 + +t[2] * 60 + +t[3];
   return { w: num(out.w), h: num(out.h), duration: dur };
 }
-function analyzeVideoNode(p) {
+function analyzeVideoNode(p, needSha) {
   const abs = path.resolve(p);
   if (!fs.existsSync(abs)) return { decode_failed: true, error: 'not-a-file' };
-  const hasher = crypto.createHash('sha256');
-  hasher.update(fs.readFileSync(abs));
-  const sha = hasher.digest('hex');
+  let sha = '';
+  if (needSha !== false) {
+    const hasher = crypto.createHash('sha256');
+    hasher.update(fs.readFileSync(abs));
+    sha = hasher.digest('hex');
+  }
   const mi = shellMediaInfo(abs) || { w: 0, h: 0, duration: 0 };
   const decode_failed = !(mi.w > 0 && mi.h > 0);
   return {
@@ -139,8 +142,8 @@ const commands = {
     fs.mkdirSync(p, { recursive: true });
     return { ok: true };
   },
-  analyze_video({ path: p }) {
-    return analyzeVideoNode(p);
+  analyze_video({ path: p, needSha }) {
+    return analyzeVideoNode(p, needSha);
   },
   // 封面：真机由 Rust 侧 shellmedia::cover_jpeg（Windows Shell）出图。
   // devserver 只用于浏览器里迭代界面，没有 Shell 缩略图通路，
