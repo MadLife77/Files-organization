@@ -81,12 +81,13 @@ const PHASE_B = [
 //     patch_remove_vsim（移除相似视频）/ patch_remove_vblur（移除视频模糊）/
 //     patch_remove_backup（移除备份管理 + 详情缩略图 + 重复视频组入口）/
 //     patch_scan_perf（SHA 体积预筛 + 单次读盘 EXIF + 缓存批量落盘）/
-//     patch_blur_groups（标签分组）/ patch_group_pill（分组标题胶囊样式）而变化。
+//     patch_blur_groups（标签分组）/ patch_group_pill（分组标题胶囊样式）/
+//     patch_expand_collapse（展开/关闭所有按钮）而变化。
 //     index-CfLTES7r.js 与 photo-organizer-DfUVYpOH.js 因同一条补丁改宣传文案而变化。
 //     worker-7Giz_yFW.js 随 patch_scan_perf 的 needSha 开关而变化。
 const EXPECTED_SHA = {
   'index-CfLTES7r.js': 'f92e5033113721a45fca62e4d22cd1e03dd11fdbbc200280e27b941ab7ad095d',
-  'index-Rt5cYZTs.js': '08718463dde457cff5da03861f865159b2ebd39c857bac9aedc9c273d5534373',
+  'index-Rt5cYZTs.js': '2d6221b81f8133b9885827d7deb04a084bf4cc5ed3e5b0b79a3425e7a27b7576',
   'ToolPageWrapper-9hNFy47P.js': '899a35d84136491add599f67e76fcc35376857d0d2a622e42c93eea36c3d5ebf',
   'photo-organizer-DfUVYpOH.js': '97fcac04fcd71f0dd9a3cbd9c0e45466a4a80a6dfb2a43cd0665d86cb09559fb',
   'worker-7Giz_yFW.js': 'b24e8e983c91ba5eed42ec6a09474a5190a53f946e4a178b191079bdb8b4c264',
@@ -518,6 +519,9 @@ function applyPatches() {
 
   log('   阶段 P：分组标题默认黑字无胶囊，仅 hover/focus 显示橙胶囊 + 外圈描边（说明留在外部）');
   runTool('patch_group_pill.js', [tool]);
+
+  log('   阶段 Q：底部栏新增「展开所有 / 关闭所有」（仅作用于当前视图分组）');
+  runTool('patch_expand_collapse.js', [tool]);
 }
 
 // ---------------------------------------------------------------------------
