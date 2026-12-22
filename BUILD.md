@@ -190,6 +190,7 @@ node tools/pin_upstream.js --accept-new   # 接受上游当前字节
 | M | `patch_brand.js` | 全局文案统一「图片/视频整理」+ 帮助页作者水印 |
 | N | `patch_scan_perf.js` | 扫描性能：SHA 按「类型+体积」同组才计算、图片单次整读并复用同一 buffer 解析 EXIF、IndexedDB 成果批量写入并在扫描结束前落盘；Worker 增加 `needSha` 开关 |
 | O | `patch_blur_groups.js` | 模糊/低质视图在保留原「模糊/低质」分组的同时新增「模糊」「分辨率过小」「体积异常小/码率过低」三个按标签划分的分组（允许跨组重复，不去重） |
+| P | `patch_group_pill.js` | 所有视图的分组标题统一为橙底白字胶囊（与顶部视图标签一致）；悬停/键盘聚焦时背景加深并显示外圈圆角描边 |
 
 **必须记住的约束**：
 
@@ -316,7 +317,7 @@ rustflags = ["-C", "link-args=/STACK:536870912"]
 | 文件 | 字节数 | SHA-256 |
 | --- | --- | --- |
 | `frontend/assets/index-CfLTES7r.js` | 1,061,375 | `f92e5033113721a45fca62e4d22cd1e03dd11fdbbc200280e27b941ab7ad095d` |
-| `frontend/assets/index-Rt5cYZTs.js` | 82,791 | `095e1686984edf6063abd98f291f9e237d1bba314674272c386694f381746554` |
+| `frontend/assets/index-Rt5cYZTs.js` | 82,918 | `35c7da5e268acf68a15cbe101c2dbf469d257a236f3d56793c16054d71bd46e7` |
 | `frontend/assets/ToolPageWrapper-9hNFy47P.js` | 9,505 | `899a35d84136491add599f67e76fcc35376857d0d2a622e42c93eea36c3d5ebf` |
 | `frontend/assets/photo-organizer-DfUVYpOH.js` | 4,390 | `97fcac04fcd71f0dd9a3cbd9c0e45466a4a80a6dfb2a43cd0665d86cb09559fb` |
 | `frontend/assets/worker-7Giz_yFW.js` | 1,388 | `b24e8e983c91ba5eed42ec6a09474a5190a53f946e4a178b191079bdb8b4c264` |
