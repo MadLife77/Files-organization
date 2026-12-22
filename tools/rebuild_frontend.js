@@ -86,7 +86,7 @@ const PHASE_B = [
 //     worker-7Giz_yFW.js 随 patch_scan_perf 的 needSha 开关而变化。
 const EXPECTED_SHA = {
   'index-CfLTES7r.js': 'f92e5033113721a45fca62e4d22cd1e03dd11fdbbc200280e27b941ab7ad095d',
-  'index-Rt5cYZTs.js': '659fad9abd1f383164e17609ef7a5748aa9edd6aa950756b614b715fcf23111c',
+  'index-Rt5cYZTs.js': '08718463dde457cff5da03861f865159b2ebd39c857bac9aedc9c273d5534373',
   'ToolPageWrapper-9hNFy47P.js': '899a35d84136491add599f67e76fcc35376857d0d2a622e42c93eea36c3d5ebf',
   'photo-organizer-DfUVYpOH.js': '97fcac04fcd71f0dd9a3cbd9c0e45466a4a80a6dfb2a43cd0665d86cb09559fb',
   'worker-7Giz_yFW.js': 'b24e8e983c91ba5eed42ec6a09474a5190a53f946e4a178b191079bdb8b4c264',
@@ -516,7 +516,7 @@ function applyPatches() {
   log('   阶段 O：模糊/低质视图新增按标签分组（模糊 / 分辨率过小 / 体积异常小或码率过低）');
   runTool('patch_blur_groups.js', [tool]);
 
-  log('   阶段 P：所有视图分组标题文字改为橙胶囊（说明留在外部；仅胶囊悬停变色 + 外圈描边）');
+  log('   阶段 P：分组标题默认黑字无胶囊，仅 hover/focus 显示橙胶囊 + 外圈描边（说明留在外部）');
   runTool('patch_group_pill.js', [tool]);
 }
 
