@@ -453,6 +453,13 @@ function installBridge() {
   if (!fs.existsSync(src)) throw new Error('缺少自有代码 src-desktop/bridge.js —— 仓库不完整');
   fs.copyFileSync(src, dst);
   log(`   bridge.js 已就位（${fs.statSync(dst).size} B，来自 src-desktop/）`);
+  // Apple Style 覆盖层样式表：bridge.js 以 <link rel="stylesheet" href="/apple-style.css">
+  // 引用（打包后 CSP 的 style-src 带 nonce，运行时内联 <style> 会被拦），必须与 bridge.js 一起就位。
+  const cssSrc = path.join(ROOT, 'src-desktop', 'apple-style.css');
+  const cssDst = path.join(FRONTEND, 'apple-style.css');
+  if (!fs.existsSync(cssSrc)) throw new Error('缺少自有样式 src-desktop/apple-style.css —— 仓库不完整');
+  fs.copyFileSync(cssSrc, cssDst);
+  log(`   apple-style.css 已就位（${fs.statSync(cssDst).size} B，来自 src-desktop/）`);
 }
 
 function applyPatches() {

@@ -701,9 +701,9 @@
         'position:fixed', 'top:0', 'left:50%', 'transform:translateX(-50%)',
         'width:38px', 'height:22px', 'border:0', 'outline:none',
         'border-radius:0 0 10px 10px',
-        'background:rgba(68,58,48,.9)', 'color:#fff',
+        'background:rgba(29,29,31,.9)', 'color:#fff',
         'display:flex', 'align-items:center', 'justify-content:center',
-        'cursor:pointer', 'box-shadow:0 2px 6px rgba(0,0,0,.2)', 'z-index:51',
+        'cursor:pointer', 'box-shadow:0 4px 12px rgba(0,0,0,.08)', 'z-index:51',
         'opacity:0', 'pointer-events:none',
         'transition:opacity .2s ease',
       ].join(';');
@@ -907,7 +907,7 @@
       b.setAttribute('aria-label', '回到顶部');
       b.title = '回到顶部';
       b.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" style="width:20px;height:20px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>';
-      b.style.cssText = 'position:fixed;right:12px;bottom:12px;width:40px;height:40px;border-radius:9999px;background:#fff;color:#000;border:none;outline:1px solid #000;outline-offset:2px;display:none;align-items:center;justify-content:center;z-index:60;cursor:pointer;box-shadow:0 10px 15px -3px rgba(0,0,0,.15);';
+      b.style.cssText = 'position:fixed;right:12px;bottom:12px;width:40px;height:40px;border-radius:9999px;background:#fff;color:#000;border:none;outline:1px solid rgba(0,0,0,.12);outline-offset:0;display:none;align-items:center;justify-content:center;z-index:60;cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,.08);';
       b.addEventListener('click', function () { try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (e) { window.scrollTo(0, 0); } });
       return b;
     }
@@ -966,6 +966,22 @@
     }).observe(document.documentElement, { childList: true, subtree: true });
     window.addEventListener('popstate', function () { setTimeout(syncBack, 120); });
     if (document.body) syncBack(); else document.addEventListener('DOMContentLoaded', syncBack);
+  })();
+  // ---------------- Apple Style 视觉层（只覆盖样式，不改任何功能与逻辑） ----------------
+  /*
+   * 上游样式全部在 Tailwind 的 @layer 里，本段故意不写 layer，因此不用改上游分片、
+   * 也不用改 pin 指纹就能覆盖；变量用 html:root / html.dark 提高特异性，与加载顺序无关。
+   * 配色收敛为 Apple 灰阶 + 蓝 #0071e3，绿 #34c759 / 红 #ff3b30 只留给状态与错误。
+   */
+  (function () {
+    // 覆盖层以外链样式表注入：打包后 Tauri 会给 style-src 追加 nonce，
+    // nonce 存在时 'unsafe-inline' 失效，运行时新建的 <style> 元素会被 CSP 拦掉；
+    // 同源 <link rel="stylesheet"> 走 style-src 'self'，不受影响。
+    var link = document.createElement('link');
+    link.id = 'pud-apple-style';
+    link.rel = 'stylesheet';
+    link.href = '/apple-style.css';
+    (document.head || document.documentElement).appendChild(link);
   })();
   // ---------------- 调试辅助 ----------------
   window.__PUD__ = {

@@ -1,0 +1,66 @@
+
+html:root{
+/* Apple 灰阶 */
+--color-gray-50:#f5f5f7;--color-gray-100:#ececf0;--color-gray-200:#d2d2d7;--color-gray-300:#b9b9c0;--color-gray-400:#a1a1a6;--color-gray-500:#86868b;--color-gray-600:#6e6e73;--color-gray-700:#48484a;--color-gray-800:#2c2c2e;--color-gray-900:#1d1d1f;--color-gray-950:#000;
+/* Apple 蓝 */
+--color-blue-50:#eef6ff;--color-blue-100:#d9ebff;--color-blue-200:#b3d6ff;--color-blue-300:#7cc0ff;--color-blue-400:#2997ff;--color-blue-500:#0071e3;--color-blue-600:#0077ed;--color-blue-700:#0058b0;--color-blue-800:#004a94;--color-blue-900:#003a75;--color-blue-950:#00264d;
+/* 状态色 */
+--color-red-50:#fff1f0;--color-red-100:#ffe0de;--color-red-200:#ffc5c1;--color-red-300:#ff9d98;--color-red-400:#ff6b63;--color-red-500:#ff3b30;--color-red-600:#ff3b30;--color-red-700:#d70015;--color-red-800:#b30012;--color-red-900:#8a000e;--color-red-950:#5a0009;
+--color-green-50:#eefaf1;--color-green-100:#d6f5de;--color-green-200:#aeeac0;--color-green-300:#7bdc9b;--color-green-400:#4cd67d;--color-green-500:#34c759;--color-green-600:#34c759;--color-green-700:#1a8a3e;--color-green-800:#177a38;--color-green-900:#0f5a29;--color-green-950:#083a1a;
+/* 橙/紫/靛 折叠到蓝，琥珀/天蓝 折叠到灰（只留黑白灰 + 蓝） */
+--color-orange-50:var(--color-blue-50);--color-orange-100:var(--color-blue-100);--color-orange-200:var(--color-blue-200);--color-orange-300:var(--color-blue-300);--color-orange-400:var(--color-blue-400);--color-orange-500:var(--color-blue-500);--color-orange-600:var(--color-blue-600);--color-orange-700:var(--color-blue-700);--color-orange-800:var(--color-blue-800);--color-orange-900:var(--color-blue-900);--color-orange-950:var(--color-blue-950);
+--color-purple-50:var(--color-blue-50);--color-purple-100:var(--color-blue-100);--color-purple-200:var(--color-blue-200);--color-purple-300:var(--color-blue-300);--color-purple-400:var(--color-blue-400);--color-purple-500:var(--color-blue-500);--color-purple-600:var(--color-blue-600);--color-purple-700:var(--color-blue-700);--color-purple-800:var(--color-blue-800);--color-purple-900:var(--color-blue-900);--color-purple-950:var(--color-blue-950);
+--color-indigo-50:var(--color-blue-50);--color-indigo-100:var(--color-blue-100);--color-indigo-200:var(--color-blue-200);--color-indigo-300:var(--color-blue-300);--color-indigo-400:var(--color-blue-400);--color-indigo-500:var(--color-blue-500);--color-indigo-600:var(--color-blue-600);--color-indigo-700:var(--color-blue-700);--color-indigo-800:var(--color-blue-800);--color-indigo-900:var(--color-blue-900);--color-indigo-950:var(--color-blue-950);
+--color-amber-50:var(--color-gray-50);--color-amber-100:var(--color-gray-100);--color-amber-200:var(--color-gray-200);--color-amber-300:var(--color-gray-300);--color-amber-400:var(--color-gray-400);--color-amber-500:var(--color-gray-500);--color-amber-600:var(--color-gray-600);--color-amber-700:var(--color-gray-700);--color-amber-800:var(--color-gray-800);--color-amber-900:var(--color-gray-900);--color-amber-950:var(--color-gray-950);
+--color-sky-50:var(--color-gray-50);--color-sky-100:var(--color-gray-100);--color-sky-200:var(--color-gray-200);--color-sky-300:var(--color-gray-300);--color-sky-400:var(--color-gray-400);--color-sky-500:var(--color-gray-500);--color-sky-600:var(--color-gray-600);--color-sky-700:var(--color-gray-700);--color-sky-800:var(--color-gray-800);--color-sky-900:var(--color-gray-900);--color-sky-950:var(--color-gray-950);
+/* 搜索高亮用蓝色淡底 */
+--color-yellow-50:var(--color-gray-50);--color-yellow-100:var(--color-gray-100);--color-yellow-200:var(--color-blue-100);--color-yellow-300:var(--color-gray-300);--color-yellow-400:var(--color-gray-400);--color-yellow-500:var(--color-gray-500);--color-yellow-600:var(--color-gray-600);--color-yellow-700:var(--color-blue-800);--color-yellow-800:var(--color-gray-800);--color-yellow-900:var(--color-gray-900);--color-yellow-950:var(--color-gray-950);
+--color-bg:#f5f5f7;--color-surface:#fff;--color-surface-hover:#f5f5f7;--color-border:#d2d2d7;--color-text:#1d1d1f;--color-text-muted:#6e6e73;
+--radius-sm:6px;--radius-md:8px;--radius-lg:12px;--radius-xl:12px;--radius-2xl:16px;--radius-3xl:20px;
+--font-sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display","Segoe UI","Microsoft YaHei UI",system-ui,sans-serif;
+--default-transition-duration:.3s;--default-transition-timing-function:cubic-bezier(.25,.1,.25,1);--ease-out:cubic-bezier(.25,.1,.25,1);--ease-in-out:cubic-bezier(.25,.1,.25,1);
+}
+html.dark{
+--color-gray-50:#f5f5f7;--color-gray-100:#ebebf0;--color-gray-200:#d1d1d6;--color-gray-300:#aeaeb2;--color-gray-400:#8e8e93;--color-gray-500:#7c7c82;--color-gray-600:#636366;--color-gray-700:#48484a;--color-gray-800:#2c2c2e;--color-gray-900:#1c1c1e;--color-gray-950:#000;
+--color-blue-50:#eef6ff;--color-blue-100:#d9ebff;--color-blue-200:#b3d6ff;--color-blue-300:#7cc0ff;--color-blue-400:#409cff;--color-blue-500:#0a84ff;--color-blue-600:#2e97ff;--color-blue-700:#0060df;--color-blue-800:#0b4a8f;--color-blue-900:#0a2f5c;--color-blue-950:#061b36;
+--color-bg:#000;--color-surface:#1c1c1e;--color-surface-hover:#2c2c2e;--color-border:#38383a;--color-text:#f5f5f7;--color-text-muted:#8e8e93;
+}
+/* 标题：SF Pro 风格 600 + 紧缩字距 */
+h1,h2,h3{font-weight:600}
+h1:not([class*="tracking-"]),h2:not([class*="tracking-"]),h3:not([class*="tracking-"]){letter-spacing:-.022em}
+/* 统一丝滑减速曲线：Tailwind 过渡走已改写的 --ease-* / --default-transition-timing-function，
+   这里只压内联 transition 简写（不用全局 * 选择器，避免大网格逐节点多算一条 !important） */
+[style*="transition"]{transition-timing-function:cubic-bezier(.25,.1,.25,1)!important}
+/* 细边框：Apple 风格只用 1px */
+[class~="border-2"],[class~="border-4"]{border-width:1px}
+/* 按压阻尼：可交互元素与卡片 active 缩到 0.98 */
+button:not(:disabled):active,a:active,summary:active,label:active,[role=button]:active,[class~="cursor-pointer"]:active,[data-pid]:active{scale:.98}
+/* 悬停放大收敛到 1.05（卡片内图标/图片同理） */
+[class~="hover:scale-105"]:hover,[class~="hover:scale-110"]:hover,[class~="hover:scale-125"]:hover{scale:1.05}
+.group:hover [class~="group-hover:scale-105"],.group:hover [class~="group-hover:scale-110"],.group:hover [class~="group-hover:scale-135"],.group:hover [class~="group-hover:scale-[1.04]"]{scale:1.05}
+/* 阴影统一为 0 4px 12px rgba(0,0,0,.08)，只换 --tw-shadow 以保留 ring */
+[class~="shadow-sm"],[class~="shadow-md"],[class~="shadow-lg"],[class~="shadow-xl"],[class~="shadow-2xl"],[class~="hover:shadow-sm"]:hover,[class~="hover:shadow-md"]:hover,[class~="hover:shadow-lg"]:hover,[class~="hover:shadow-xl"]:hover,[class~="focus:shadow-lg"]:focus,[class~="active:shadow-md"]:active,.group:hover [class~="group-hover:shadow-lg"]{--tw-shadow:0 4px 12px rgba(0,0,0,.08)}
+/* 去渐变：改成纯色 */
+[class*="bg-gradient-to-"],[class*="bg-linear-to-"]{background-image:none}
+[class~="from-purple-500"]{background-color:#0071e3}
+[class~="hover:from-purple-600"]:hover{background-color:#0077ed}
+[class~="from-gray-100"]{background-color:#f5f5f7}
+html.dark [class~="dark:from-white/10"]{background-color:rgba(255,255,255,.1)}
+/* 去花哨动画 */
+[class~="animate-my-wiggle"],[class~="animate-my-pop"],[class~="motion-safe:animate-my-wiggle"],[class~="motion-safe:animate-my-pop"]{animation:none}
+/* 去掉 emoji 投影与黑色描边这类装饰 */
+[class~="drop-shadow-sm"]{filter:none}
+a[class~="fixed"][style*="outline"]{outline:1px solid rgba(0,0,0,.12)!important;outline-offset:0!important}
+/* 主按钮改胶囊 */
+button[class~="bg-blue-500"],button[class~="bg-blue-600"],button[class~="bg-orange-500"],button[class~="bg-indigo-600"],button[class~="bg-purple-500"]{border-radius:9999px}
+/* 体积占比条：内联 hsl 橙色 → 蓝色明暗层次（内联样式只能用 !important 压过） */
+div[class~="h-full"][class~="cursor-pointer"]{background:#0071e3!important}
+div[class~="h-full"][class~="cursor-pointer"]:nth-child(even){background:#0058b0!important}
+/* 落地页留白与标题层级 */
+[class~="pt-20"][class~="pb-12"]{padding-top:6rem;padding-bottom:6rem}
+[class~="pt-20"][class~="pb-12"] h1{font-size:2.5rem;line-height:1.15}
+[class~="pt-20"][class~="pb-12"] p[class~="mt-2"]{margin-top:1rem}
+/* 指南页正文加大留白，链接用 Apple 蓝 */
+article[class~="max-w-4xl"]{padding-top:5rem;padding-bottom:5rem}
+article a:not([class*="bg-"]){color:#0071e3}
+article a:not([class*="bg-"]):hover{text-decoration:underline}
