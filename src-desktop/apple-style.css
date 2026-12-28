@@ -56,9 +56,6 @@ h1:not([class*="tracking-"]),h2:not([class*="tracking-"]),h3:not([class*="tracki
 [class~="from-gray-100"] { background-color:#f5f5f7; }
 [class~="animate-my-wiggle"],[class~="animate-my-pop"],[class~="motion-safe:animate-my-wiggle"],[class~="motion-safe:animate-my-pop"] { animation:none; }
 [class~="drop-shadow-sm"] { filter:none; }
-/* 体积占比条：内联 hsl → 蓝色明暗层次 */
-div[class~="h-full"][class~="cursor-pointer"] { background:#0071e3!important; }
-div[class~="h-full"][class~="cursor-pointer"]:nth-child(even) { background:#0058b0!important; }
 
 /* 细滚动条 */
 ::-webkit-scrollbar { width:8px; height:8px; }
