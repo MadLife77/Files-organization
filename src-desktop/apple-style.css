@@ -333,7 +333,7 @@ html.dark [data-pid] span[class~="bg-black/30"] { background-color:rgba(44,44,46
 span[class~="bg-green-600"] { top:8px; left:8px; background-color:#34c759; color:#fff; border-radius:9999px; padding:3px 9px; font-size:10px; font-weight:600; box-shadow:0 2px 6px rgba(52,199,89,.28); }
 /* 卡片悬浮操作钮：放在缩略图区域内（避开底部 34px 文字区），互不重叠 */
 [data-pid] button[class~="bottom-1"] {
-  top:34px; left:8px; right:auto; bottom:auto; border-radius:9999px;
+  top:0; left:0; right:auto; bottom:auto; border-radius:9999px;
   background-color:rgba(29,29,31,.72); color:#fff; font-weight:500; padding:4px 10px;
   backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); box-shadow:0 2px 8px rgba(0,0,0,.14);
   transition:opacity .25s cubic-bezier(.25,.1,.25,1), background-color .25s;
@@ -572,3 +572,6 @@ html.dark article a[class~="bg-gray-900"]:hover { background-color:#fff; color:#
 article a:not([class*="bg-"]) { color:#0071e3; transition:color .25s; }
 html.dark article a:not([class*="bg-"]) { color:#2997ff; }
 article a:not([class*="bg-"]):hover { text-decoration:underline; }
+
+/* 排序方向箭头：宽度扩为原值 1.4 倍（向左锚定向右扩展）；等量负右边距保持 flex 外宽不变，不推移相邻项 */
+div.items-center.ml-1.shrink-0 > button { width:27.546875px; margin-right:-7.875px; }
