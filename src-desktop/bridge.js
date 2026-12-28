@@ -983,6 +983,139 @@
     link.href = '/apple-style.css';
     (document.head || document.documentElement).appendChild(link);
   })();
+  // ---------------- 排序下拉 Apple 化（保留原 select 与 onChange 逻辑，仅替换系统原生弹层外观） ----------------
+  // WebView2 将原生 select 弹层交给 OS 绘制，CSS 无法覆盖其面板与选项；此处拦截左键 mousedown 默认动作，
+  // 用 body 下 fixed 定位的轻量面板呈现选项，选中时经原生 prototype setter 写回 value 并派发 change，交由 React 原 onChange 处理。
+  (function () {
+    var SORT_SEL = 'div.items-center.ml-1.shrink-0 > select';
+    var nativeValSet = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+    var menu = null, curSel = null, activeIdx = -1, closeTimer = null, items = [], bound = new WeakSet();
+
+    function isSortSelect(s) {
+      if (!s || s.tagName !== 'SELECT' || !s.matches || !s.matches(SORT_SEL) || s.options.length !== 4) return false;
+      return s.options[0].value === 'time' && s.options[1].value === 'name' && s.options[2].value === 'size' && s.options[3].value === 'dim';
+    }
+    function positionMenu() {
+      if (!menu || !curSel || !curSel.isConnected) return;
+      var r = curSel.getBoundingClientRect();
+      var left = r.left;
+      if (left + menu.offsetWidth > window.innerWidth - 8) left = Math.max(8, window.innerWidth - menu.offsetWidth - 8);
+      menu.style.left = left + 'px';
+      menu.style.top = (r.bottom + 6) + 'px';
+    }
+    function syncSelected() {
+      if (!menu || !curSel) return;
+      for (var i = 0; i < items.length; i++) {
+        var on = items[i].getAttribute('data-val') === curSel.value;
+        items[i].className = 'pud-sort-option' + (on ? ' pud-selected' : '') + (i === activeIdx ? ' pud-active' : '');
+      }
+    }
+    function closeMenu(instant) {
+      if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+      var m = menu;
+      menu = null; curSel = null; activeIdx = -1; items = [];
+      if (!m) return;
+      m.classList.remove('pud-open');
+      if (instant) { if (m.parentNode) m.parentNode.removeChild(m); }
+      else closeTimer = setTimeout(function () { closeTimer = null; if (m.parentNode) m.parentNode.removeChild(m); }, 210);
+    }
+    function choose(idx) {
+      if (!curSel || !items[idx]) return;
+      var val = items[idx].getAttribute('data-val');
+      var sel = curSel;
+      closeMenu();
+      if (sel.value !== val) {
+        nativeValSet.call(sel, val);
+        sel.dispatchEvent(new Event('input', { bubbles: true }));
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      sel.focus({ preventScroll: true });
+    }
+    function openMenu(sel) {
+      closeMenu(true);
+      curSel = sel;
+      activeIdx = sel.selectedIndex >= 0 ? sel.selectedIndex : 0;
+      menu = document.createElement('div');
+      menu.className = 'pud-sort-menu';
+      menu.setAttribute('role', 'listbox');
+      items = [];
+      for (var i = 0; i < sel.options.length; i++) (function (opt, idx) {
+        var it = document.createElement('div');
+        it.className = 'pud-sort-option';
+        it.setAttribute('data-val', opt.value);
+        it.setAttribute('role', 'option');
+        var label = document.createElement('span');
+        label.textContent = opt.textContent;
+        var check = document.createElement('span');
+        check.className = 'pud-sort-check';
+        check.setAttribute('aria-hidden', 'true');
+        check.textContent = '\u2713';
+        it.appendChild(label);
+        it.appendChild(check);
+        it.addEventListener('mouseenter', function () { activeIdx = idx; syncSelected(); });
+        it.addEventListener('mousedown', function (e) { e.preventDefault(); e.stopPropagation(); });
+        it.addEventListener('click', function (e) { e.stopPropagation(); choose(idx); });
+        menu.appendChild(it);
+        items.push(it);
+      })(sel.options[i], i);
+      document.body.appendChild(menu);
+      positionMenu();
+      syncSelected();
+      var m = menu;
+      requestAnimationFrame(function () {
+        requestAnimationFrame(function () { if (m.isConnected) m.classList.add('pud-open'); });
+      });
+    }
+    function bindSelect(sel) {
+      if (bound.has(sel) || !isSortSelect(sel)) return;
+      bound.add(sel);
+      sel.addEventListener('mousedown', function (e) {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        sel.focus({ preventScroll: true });
+        if (menu && curSel === sel) closeMenu(); else openMenu(sel);
+      });
+      sel.addEventListener('keydown', function (e) {
+        var openHere = !!(menu && curSel === sel);
+        if (e.key === 'Escape' && menu) {
+          e.preventDefault(); e.stopPropagation(); closeMenu(); return;
+        }
+        if (e.key === 'Tab') { if (openHere) closeMenu(); return; }
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          if (!openHere) {
+            if (!menu) openMenu(sel);
+            return;
+          }
+          if (e.key === 'Enter' || e.key === ' ') { choose(activeIdx); return; }
+          var n = items.length;
+          activeIdx = (activeIdx + (e.key === 'ArrowDown' ? 1 : -1) + n) % n;
+          syncSelected();
+        }
+      });
+      sel.addEventListener('change', function () { if (curSel === sel) syncSelected(); });
+    }
+    function scan() {
+      var list = document.querySelectorAll(SORT_SEL);
+      for (var i = 0; i < list.length; i++) bindSelect(list[i]);
+      if (menu && (!curSel || !curSel.isConnected)) closeMenu(true);
+    }
+    document.addEventListener('mousedown', function (e) {
+      if (!menu) return;
+      if (!menu.contains(e.target) && e.target !== curSel) closeMenu();
+    }, true);
+    window.addEventListener('scroll', function (e) {
+      if (menu && !(e.target && menu.contains(e.target))) closeMenu();
+    }, true);
+    window.addEventListener('resize', function () { if (menu) positionMenu(); });
+    var pending = null;
+    new MutationObserver(function () {
+      if (pending) return;
+      pending = setTimeout(function () { pending = null; scan(); }, 80);
+    }).observe(document.documentElement, { childList: true, subtree: true });
+    if (document.body) scan(); else document.addEventListener('DOMContentLoaded', scan);
+  })();
+
   // ---------------- 调试辅助 ----------------
   window.__PUD__ = {
     call: call,

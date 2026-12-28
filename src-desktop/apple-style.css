@@ -331,9 +331,9 @@ html.dark [data-pid] span[class~="bg-black/30"] { background-color:rgba(44,44,46
 
 /* 「建议保留」绿色徽标（#34c759 系统绿用法） */
 span[class~="bg-green-600"] { top:8px; left:8px; background-color:#34c759; color:#fff; border-radius:9999px; padding:3px 9px; font-size:10px; font-weight:600; box-shadow:0 2px 6px rgba(52,199,89,.28); }
-/* 卡片悬浮操作钮：放在缩略图区域内（避开底部 34px 文字区），互不重叠 */
+/* 卡片悬浮操作钮：放在缩略图左下方（避开顶部徽标、底部 34px 文字区与分组「保留这张」钮），保留原悬停出现逻辑 */
 [data-pid] button[class~="bottom-1"] {
-  top:0; left:0; right:auto; bottom:auto; border-radius:9999px;
+  top:auto; left:8px; right:auto; bottom:8px; border-radius:9999px;
   background-color:rgba(29,29,31,.72); color:#fff; font-weight:500; padding:4px 10px;
   backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); box-shadow:0 2px 8px rgba(0,0,0,.14);
   transition:opacity .25s cubic-bezier(.25,.1,.25,1), background-color .25s;
@@ -573,5 +573,64 @@ article a:not([class*="bg-"]) { color:#0071e3; transition:color .25s; }
 html.dark article a:not([class*="bg-"]) { color:#2997ff; }
 article a:not([class*="bg-"]):hover { text-decoration:underline; }
 
-/* 排序方向箭头：宽度扩为原值 1.4 倍（向左锚定向右扩展）；等量负右边距保持 flex 外宽不变，不推移相邻项 */
-div.items-center.ml-1.shrink-0 > button { width:27.546875px; margin-right:-7.875px; }
+/* 排序控件（触发器 + 方向箭头）：统一 Apple 胶囊次要按钮外观与过渡动画；保持既有外框尺寸与相邻间距 */
+div.items-center.ml-1.shrink-0 > select,
+div.items-center.ml-1.shrink-0 > button {
+  border-radius:9999px; background-color:#fff; color:#1d1d1f;
+  border:1px solid rgba(0,0,0,.1); box-shadow:0 1px 2px rgba(0,0,0,.03);
+  font-size:12px; font-weight:500; line-height:16px; letter-spacing:0;
+  transition:background-color .25s cubic-bezier(.25,.1,.25,1), border-color .25s cubic-bezier(.25,.1,.25,1), color .25s cubic-bezier(.25,.1,.25,1), box-shadow .25s cubic-bezier(.25,.1,.25,1), scale .25s cubic-bezier(.25,.1,.25,1);
+}
+div.items-center.ml-1.shrink-0 > select { width:70px; height:28px; padding:4px 6px; }
+/* 箭头：宽度扩为原值 1.4 倍（向左锚定向右扩展）；等量负右边距保持 flex 外宽不变，不推移相邻项 */
+div.items-center.ml-1.shrink-0 > button { width:27.546875px; height:26px; margin-right:-7.875px; padding:4px 6px; text-align:center; }
+div.items-center.ml-1.shrink-0 > select:hover,
+div.items-center.ml-1.shrink-0 > button:hover {
+  background-color:rgba(0,113,227,.06); border-color:rgba(0,113,227,.32); color:#0071e3;
+  box-shadow:0 3px 10px rgba(0,113,227,.08);
+}
+div.items-center.ml-1.shrink-0 > select:focus { border-color:#0071e3; box-shadow:0 0 0 3px rgba(0,113,227,.18); }
+div.items-center.ml-1.shrink-0 > button:active { scale:.96; }
+html.dark div.items-center.ml-1.shrink-0 > select,
+html.dark div.items-center.ml-1.shrink-0 > button {
+  background-color:#2c2c2e; color:#f5f5f7; border-color:rgba(255,255,255,.12); box-shadow:none;
+}
+html.dark div.items-center.ml-1.shrink-0 > select:hover,
+html.dark div.items-center.ml-1.shrink-0 > button:hover {
+  background-color:rgba(10,132,255,.16); border-color:rgba(10,132,255,.45); color:#fff; box-shadow:none;
+}
+html.dark div.items-center.ml-1.shrink-0 > select:focus { border-color:#0a84ff; box-shadow:0 0 0 3px rgba(10,132,255,.28); }
+
+/* 排序下拉展开面板与选项（桥接层渲染的 DOM 弹层，fixed 在 body 下不挤占文档流、不被标签行裁切） */
+.pud-sort-menu {
+  position:fixed; z-index:200; min-width:100px; padding:5px; margin:0;
+  border-radius:14px; background-color:rgba(255,255,255,.94); color:#1d1d1f;
+  backdrop-filter:saturate(180%) blur(20px); -webkit-backdrop-filter:saturate(180%) blur(20px);
+  border:1px solid rgba(0,0,0,.08);
+  box-shadow:0 14px 36px rgba(0,0,0,.14), 0 2px 6px rgba(0,0,0,.06);
+  opacity:0; transform:translateY(-6px) scale(.97); transform-origin:top left;
+  transition:opacity .2s cubic-bezier(.25,.1,.25,1), transform .2s cubic-bezier(.25,.1,.25,1);
+  font-family:inherit; font-size:12px; user-select:none;
+}
+.pud-sort-menu.pud-open { opacity:1; transform:translateY(0) scale(1); }
+.pud-sort-option {
+  position:relative; border-radius:9px; padding:7px 26px 7px 11px;
+  font-size:12px; font-weight:400; line-height:16px; color:#1d1d1f;
+  background-color:transparent; cursor:pointer;
+  transition:background-color .2s cubic-bezier(.25,.1,.25,1), color .2s cubic-bezier(.25,.1,.25,1);
+}
+.pud-sort-option:hover, .pud-sort-option.pud-active { background-color:rgba(0,113,227,.08); color:#0071e3; }
+.pud-sort-option.pud-selected { color:#0071e3; font-weight:600; }
+.pud-sort-check {
+  position:absolute; right:10px; top:7px; font-size:12px; font-weight:600; line-height:16px; color:#0071e3;
+  opacity:0; transition:opacity .2s cubic-bezier(.25,.1,.25,1);
+}
+.pud-sort-option.pud-selected .pud-sort-check { opacity:1; }
+html.dark .pud-sort-menu {
+  background-color:rgba(44,44,46,.95); color:#f5f5f7; border-color:rgba(255,255,255,.1);
+  box-shadow:0 16px 40px rgba(0,0,0,.55);
+}
+html.dark .pud-sort-option { color:#f5f5f7; }
+html.dark .pud-sort-option:hover, html.dark .pud-sort-option.pud-active { background-color:rgba(10,132,255,.18); color:#fff; }
+html.dark .pud-sort-option.pud-selected { color:#409cff; }
+html.dark .pud-sort-check { color:#409cff; }
