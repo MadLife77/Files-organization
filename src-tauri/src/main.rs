@@ -795,28 +795,100 @@ mod preview_win {
     }
 }
 
+/// 恢复用数据目录：给定根目录下的独立子目录（按进程隔离）。
+/// 只在主数据目录不可用时使用；不读写原 WebView2 配置目录，避免覆盖用户数据。
+fn recovery_data_dir_in(base: std::path::PathBuf) -> std::path::PathBuf {
+    base.join("local.photo-organizer.pudone")
+        .join(format!("recovery-{}", std::process::id()))
+}
+
+/// 首选恢复目录：用户数据根目录下（%LOCALAPPDATA%）。
+fn recovery_data_dir() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)?;
+    Some(recovery_data_dir_in(base))
+}
+
+/// release 是 windows 子系统（无控制台），stderr 用户看不到；
+/// 把启动失败原因追加到数据目录日志，便于双击运行时排查。
+fn write_startup_log(msg: &str) {
+    let Some(base) = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let dir = base.join("local.photo-organizer.pudone");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("startup-error.log"))
+    {
+        let _ = std::io::Write::write_all(&mut f, msg.as_bytes());
+    }
+}
+
 fn main() {
     // 反钩子规则：抢在注入 DLL 之前遮蔽 GamePP IPC 内核对象（最佳努力）
     hookguard::shadow_gamepp_ipc();
 
-    tauri::Builder::default()
+    let result = tauri::Builder::default()
         .setup(|app| {
             // 窗口在代码里创建：可用 PUD_DATA_DIR 覆盖 WebView2 数据目录。
             // 不设置时维持 Tauri 默认（%LOCALAPPDATA%\<identifier>，即正常用户
             // 双击运行时的标准位置）；沙箱/自动化测试环境下可指向可写目录。
-            let url = tauri::WebviewUrl::App("/zh/photo-organizer/index.html".into());
-            let mut builder = tauri::WebviewWindowBuilder::new(app, "main", url)
-                .title("图片/视频整理")
-                .inner_size(1280.0, 840.0)
-                .min_inner_size(900.0, 600.0)
-                .center();
-            if let Ok(dir) = std::env::var("PUD_DATA_DIR") {
-                if !dir.is_empty() {
-                    builder = builder.data_directory(std::path::PathBuf::from(dir));
+            //
+            // WebView2 创建失败（数据目录被占用/损坏、运行时异常）时不再 panic：
+            // 先用原目录，失败则改用「恢复目录」（全新、按进程隔离，不触碰原配置
+            // 目录里的用户数据）；两次都失败才把错误交回 main 优雅退出。
+            let primary = std::env::var("PUD_DATA_DIR")
+                .ok()
+                .filter(|d| !d.is_empty())
+                .map(std::path::PathBuf::from);
+
+            let mut attempts: Vec<(&str, Option<std::path::PathBuf>)> = vec![("main", primary)];
+            // 恢复目录取第一个能创建的：优先用户数据根目录，其次临时目录。
+            let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+            if let Some(d) = recovery_data_dir() {
+                candidates.push(d);
+            }
+            candidates.push(recovery_data_dir_in(std::env::temp_dir()));
+            for dir in candidates {
+                if std::fs::create_dir_all(&dir).is_ok() {
+                    eprintln!("[startup] 备用数据目录：{}", dir.display());
+                    attempts.push(("main-recovery", Some(dir)));
+                    break;
                 }
             }
-            builder.build()?;
-            Ok(())
+
+            let mut last_err = None;
+            for (label, dir) in attempts {
+                let url = tauri::WebviewUrl::App("/zh/photo-organizer/index.html".into());
+                let mut builder = tauri::WebviewWindowBuilder::new(app, label, url)
+                    .title("图片/视频整理")
+                    .inner_size(1280.0, 840.0)
+                    .min_inner_size(900.0, 600.0)
+                    .center();
+                if let Some(d) = dir {
+                    builder = builder.data_directory(d);
+                }
+                match builder.build() {
+                    Ok(_) => return Ok(()),
+                    Err(e) => {
+                        eprintln!("[startup] 创建窗口失败（{label}）：{e}");
+                        last_err = Some(e);
+                    }
+                }
+            }
+            // Tauri 在 setup 返回 Err 时自身会 panic（表现为无提示闪退），
+            // 所以这里写日志后直接以固定退出码结束，不再把错误抛回去。
+            let e = last_err.expect("至少尝试过一次");
+            let msg = format!(
+                "[startup] 应用启动失败：{e}\n\
+                 [startup] 请确认已安装 Microsoft Edge WebView2 运行时，且数据目录未被其他实例占用。\n"
+            );
+            eprint!("{msg}");
+            write_startup_log(&msg);
+            std::process::exit(2)
         })
         .invoke_handler(tauri::generate_handler![
             pick_directory,
@@ -838,8 +910,17 @@ fn main() {
             open_with_default,
             open_in_view
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .run(tauri::generate_context!());
+
+    if let Err(e) = result {
+        let msg = format!(
+            "[startup] 应用启动失败：{e}\n\
+             [startup] 请确认已安装 Microsoft Edge WebView2 运行时，且数据目录未被其他实例占用。\n"
+        );
+        eprint!("{msg}");
+        write_startup_log(&msg);
+        std::process::exit(2);
+    }
 }
 
 // ------------------------------------------------------------------
@@ -990,5 +1071,19 @@ mod tests {
         assert_eq!(n, "000001_a_b_c_.jpg");
         // 没有扩展名时不该留下孤零零的点
         assert_eq!(mirror_name(1, Path::new("noext"), 6), "000002_noext");
+    }
+
+    /// 恢复目录必须与原配置目录隔离：按进程分目录，且绝不能指向 WebView2 配置目录本身。
+    #[test]
+    fn recovery_dir_is_isolated_from_profile() {
+        let d = recovery_data_dir().expect("应能解析恢复目录");
+        let name = d.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("recovery-"), "恢复目录应按进程隔离：{name}");
+        assert!(d.to_string_lossy().contains("local.photo-organizer.pudone"));
+        assert!(!d.ends_with("EBWebView"), "绝不能指向 WebView2 配置目录");
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let profile = std::path::PathBuf::from(local).join("local.photo-organizer.pudone");
+            assert_ne!(d, profile, "恢复目录不能等于原配置目录（会覆盖用户数据）");
+        }
     }
 }
